@@ -1,0 +1,18 @@
+[package]
+name = "archipelago-macropad"
+version = "0.1.0"
+edition = "2021"
+license = "AGPL-3.0-or-later"
+publish = false
+
+[[bin]]
+name = "archipelago-macropad"
+path = "src/main.rs"
+
+[dependencies]
+archipelago-sdk = { version = "0.2.1", registry = "archipelago" }
+async-trait = "0.1"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }

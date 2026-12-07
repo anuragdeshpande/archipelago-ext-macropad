@@ -1,0 +1,225 @@
+name: Build, Test & Package Archipelago Extension
+
+on:
+  push:
+    branches: [main]
+    tags:
+      - 'v*'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-package:
+    name: Build & Package macOS Store Artifact
+    runs-on: macos-26
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Read extension-manifest.json & validate schema
+        id: manifest
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          with open("extension-manifest.json", "r", encoding="utf-8") as f:
+              m = json.load(f)
+          required = ["id", "name", "version", "executable", "developer", "category", "licenseSPDX"]
+          missing = [k for k in required if not m.get(k)]
+          if missing:
+              print(f"::error::extension-manifest.json missing required fields: {missing}")
+              sys.exit(1)
+          slug = m["id"].split(".")[-1].lower()
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"id={m['id']}\n")
+              out.write(f"name={m['name']}\n")
+              out.write(f"version={m['version']}\n")
+              out.write(f"executable={m['executable']}\n")
+              out.write(f"slug={slug}\n")
+          PY
+
+      - name: Detect runtime
+        id: runtime
+        run: |
+          if [ -f "Cargo.toml" ]; then
+            echo "kind=rust" >> "$GITHUB_OUTPUT"
+          elif [ -f "Package.swift" ]; then
+            echo "kind=swift" >> "$GITHUB_OUTPUT"
+          else
+            echo "::error::Neither Cargo.toml nor Package.swift found at repository root."
+            exit 1
+          fi
+
+      - name: Setup Rust toolchain
+        if: steps.runtime.outputs.kind == 'rust'
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+
+      - name: Cache Cargo dependencies
+        if: steps.runtime.outputs.kind == 'rust'
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: Run Rust tests
+        if: steps.runtime.outputs.kind == 'rust'
+        run: cargo test --verbose
+
+      - name: Build Rust universal macOS binary
+        if: steps.runtime.outputs.kind == 'rust'
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+          mkdir -p dist/stage
+          EXEC="${{ steps.manifest.outputs.executable }}"
+          lipo -create \
+            "target/aarch64-apple-darwin/release/${EXEC}" \
+            "target/x86_64-apple-darwin/release/${EXEC}" \
+            -output "dist/stage/${EXEC}"
+          chmod +x "dist/stage/${EXEC}"
+
+      - name: Run Swift tests & build release binary
+        if: steps.runtime.outputs.kind == 'swift'
+        run: |
+          swift test
+          swift build -c release
+          mkdir -p dist/stage
+          EXEC="${{ steps.manifest.outputs.executable }}"
+          BIN_PATH="$(swift build -c release --show-bin-path)/${EXEC}"
+          cp "$BIN_PATH" "dist/stage/${EXEC}"
+          chmod +x "dist/stage/${EXEC}"
+
+      - name: Package Store .tar.gz archive & checksum metadata
+        id: pkg
+        run: |
+          SLUG="${{ steps.manifest.outputs.slug }}"
+          VERSION="${{ steps.manifest.outputs.version }}"
+          EXEC="${{ steps.manifest.outputs.executable }}"
+          ARCHIVE="${SLUG}-${VERSION}.tar.gz"
+
+          cp extension-manifest.json dist/stage/extension-manifest.json
+          tar -czf "dist/${ARCHIVE}" -C dist/stage "${EXEC}" extension-manifest.json
+
+          SHA256="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
+          SIZE_BYTES="$(stat -f%z "dist/${ARCHIVE}")"
+          echo "${SHA256}  ${ARCHIVE}" > "dist/${ARCHIVE}.sha256"
+
+          TAG="v${VERSION}"
+          # First-party extensions default to the shared public tap so private or multi-app source repos keep Sparkle /releases/latest untouched. Override with vars.ARTIFACT_RELEASE_REPO if publishing elsewhere.
+          TARGET_REPO="${{ vars.ARTIFACT_RELEASE_REPO || 'anuragdeshpande/homebrew-tap' }}"
+          if [ "$TARGET_REPO" != "${{ github.repository }}" ]; then
+            RELEASE_TAG="ext-${SLUG}-v${VERSION}"
+          else
+            RELEASE_TAG="${TAG}"
+          fi
+          ARTIFACT_URL="https://github.com/${TARGET_REPO}/releases/download/${RELEASE_TAG}/${ARCHIVE}"
+
+          python3 - <<PY
+          import json
+          with open("extension-manifest.json", "r", encoding="utf-8") as f:
+              manifest = json.load(f)
+          meta = {
+              "id": "${{ steps.manifest.outputs.id }}",
+              "name": "${{ steps.manifest.outputs.name }}",
+              "version": "${VERSION}",
+              "artifactFilename": "${ARCHIVE}",
+              "artifactURL": "${ARTIFACT_URL}",
+              "sizeBytes": int("${SIZE_BYTES}"),
+              "artifactSHA256": "${SHA256}",
+              "platformArtifacts": {
+                  "macos-universal": {
+                      "url": "${ARTIFACT_URL}",
+                      "sizeBytes": int("${SIZE_BYTES}"),
+                      "sha256": "${SHA256}",
+                  }
+              },
+              "manifest": manifest,
+          }
+          with open("dist/store-release-metadata.json", "w", encoding="utf-8") as out:
+              json.dump(meta, out, indent=2)
+              out.write("\n")
+          PY
+
+          echo "archive=${ARCHIVE}" >> "$GITHUB_OUTPUT"
+          echo "sha256=${SHA256}" >> "$GITHUB_OUTPUT"
+          echo "size_bytes=${SIZE_BYTES}" >> "$GITHUB_OUTPUT"
+          echo "target_repo=${TARGET_REPO}" >> "$GITHUB_OUTPUT"
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          cat dist/store-release-metadata.json
+
+      - name: Upload Store package artifacts
+        uses: actions/upload-artifact@v7
+        with:
+          name: archipelago-store-package-${{ steps.manifest.outputs.slug }}-${{ steps.manifest.outputs.version }}
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/store-release-metadata.json
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          TARGET_REPO: ${{ steps.pkg.outputs.target_repo }}
+          RELEASE_TAG: ${{ steps.pkg.outputs.release_tag }}
+          EXT_NAME: ${{ steps.manifest.outputs.name }}
+          EXT_VERSION: ${{ steps.manifest.outputs.version }}
+          ARCHIVE: ${{ steps.pkg.outputs.archive }}
+          SHA256: ${{ steps.pkg.outputs.sha256 }}
+          SIZE_BYTES: ${{ steps.pkg.outputs.size_bytes }}
+          ARTIFACT_RELEASE_TOKEN: ${{ secrets.ARTIFACT_RELEASE_TOKEN }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ "$TARGET_REPO" != "${{ github.repository }}" ]; then
+            if [ -z "${ARTIFACT_RELEASE_TOKEN:-}" ]; then
+              echo "::warning::ARTIFACT_RELEASE_TOKEN is not configured; skipping automated cross-repo publish to ${TARGET_REPO}."
+              echo "Publish the uploaded workflow artifacts manually with:"
+              echo "  gh release create \"${RELEASE_TAG}\" dist/${ARCHIVE} dist/${ARCHIVE}.sha256 dist/store-release-metadata.json -R \"${TARGET_REPO}\" --target main --latest=false --title \"Extension: ${EXT_NAME} v${EXT_VERSION}\""
+              exit 0
+            fi
+            export GH_TOKEN="$ARTIFACT_RELEASE_TOKEN"
+            EXTRA_ARGS=(--target main --latest=false)
+          else
+            export GH_TOKEN="$GITHUB_TOKEN"
+            EXTRA_ARGS=()
+          fi
+
+          TITLE="Extension: ${EXT_NAME} v${EXT_VERSION}"
+          BODY=$(cat <<EOF
+          Public Store release artifact for ${EXT_NAME} v${EXT_VERSION}.
+
+          - **Artifact**: \`${ARCHIVE}\`
+          - **Size**: \`${SIZE_BYTES}\` bytes
+          - **SHA-256**: \`${SHA256}\`
+          EOF
+          )
+
+          if gh release view "$RELEASE_TAG" -R "$TARGET_REPO" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" \
+              "dist/${ARCHIVE}" \
+              "dist/${ARCHIVE}.sha256" \
+              "dist/store-release-metadata.json" \
+              --clobber \
+              -R "$TARGET_REPO"
+            gh release edit "$RELEASE_TAG" \
+              --title "$TITLE" \
+              --notes "$BODY" \
+              -R "$TARGET_REPO"
+          else
+            gh release create "$RELEASE_TAG" \
+              "dist/${ARCHIVE}" \
+              "dist/${ARCHIVE}.sha256" \
+              "dist/store-release-metadata.json" \
+              -R "$TARGET_REPO" \
+              "${EXTRA_ARGS[@]}" \
+              --title "$TITLE" \
+              --notes "$BODY"
+          fi

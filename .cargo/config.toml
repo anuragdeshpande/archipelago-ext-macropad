@@ -1,0 +1,2 @@
+[registries.archipelago]
+index = "sparse+https://raw.githubusercontent.com/anuragdeshpande/homebrew-tap/main/cargo-index/"
