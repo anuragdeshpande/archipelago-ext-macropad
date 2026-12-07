@@ -425,6 +425,39 @@ fn e2e_out_of_process_ipc_lifecycle_learning_ack05_streamdeck_and_persistence() 
     assert!(contains_node_type(&xcode_pane["payload"], "interactive_key_map"));
     ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
 
+    // 8b. Burst IPC stress test: 20 rapid back-to-back inbound HID frames concurrent with outbound events
+    for _ in 0..10 {
+        ipc.send_event(
+            "host_hid_event",
+            json!({
+                "kind": "input_report",
+                "device_key": "hid-ack05-1",
+                "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 1] }
+            }),
+        );
+        ipc.send_event(
+            "host_hid_event",
+            json!({
+                "kind": "device_attached",
+                "device": {
+                    "device_key": "hid-ack05-1",
+                    "name": "XP-Pen ACK05 Shortcut Remote",
+                    "vendor_id": 10429,
+                    "product_id": 514,
+                    "usage_page": 65290,
+                    "usage": 1,
+                    "transport": "usb_wireless_dongle",
+                    "service_uuids": []
+                }
+            }),
+        );
+    }
+    ipc.send(&json!({ "kind": "heartbeat", "nonce": "post-burst-hb" }));
+    let burst_ack = ipc.recv_until(timeout, |f| {
+        f["kind"] == "heartbeat-ack" && f["nonce"] == "post-burst-hb"
+    });
+    assert_eq!(burst_ack["nonce"], "post-burst-hb");
+
     // 9. Clean terminate & verify clean State 1 on restart + persisted 90° orientation in offline preview
     let code = ipc.terminate();
     assert_eq!(code, 0);

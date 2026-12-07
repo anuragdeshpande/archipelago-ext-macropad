@@ -241,7 +241,7 @@ impl ArchipelagoExtension for MacroPadExtension {
     fn manifest(&self) -> ExtensionManifest {
         ExtensionManifestBuilder::new("com.archipelago.macropad")
             .name("MacroPad")
-            .version("0.1.1")
+            .version("0.1.2")
             .summary("Cross-platform generic macropad, dial, and touch-deck controller.")
             .description("Control XP-Pen ACK05, Elgato Stream Deck, and any learnable BLE or USB HID macropad natively in Archipelago.")
             .icon("dial.medium.fill")

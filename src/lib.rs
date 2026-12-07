@@ -5,6 +5,7 @@ pub mod extension_hardware;
 pub mod extension_ui_actions;
 pub mod learning;
 pub mod model;
+pub mod runtime;
 pub mod storage;
 pub mod transport;
 pub mod ui;
