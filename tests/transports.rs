@@ -117,3 +117,72 @@ fn ble_address_rotation_battery_and_sleep_wake_reconnect() {
     assert_eq!(mgr.active_device_key(), Some("ble-uuid-2222"));
     assert!(!mgr.ble_reconnect_commands().is_empty());
 }
+
+#[test]
+fn deduplicates_multi_collection_hid_and_prefers_hid_over_generic_ble_uuid() {
+    let mut mgr = TransportManager::new();
+    // 1. Standard usage_page=1 USB interface attaches first, then vendor usage_page=0xFF0A upgrades it
+    mgr.handle_event(&HardwareTransportEvent::DeviceAttached {
+        device: HardwareDeviceInfo {
+            device_key: "hid-28bd-0202-08400000-0001".into(),
+            name: "Shortcut Remote".into(),
+            vendor_id: 0x28BD,
+            product_id: 0x0202,
+            usage_page: Some(0x0001),
+            usage: Some(0x06),
+            transport: TransportKind::UsbHid,
+            service_uuids: vec![],
+            firmware_version: None,
+        },
+    });
+    mgr.handle_event(&HardwareTransportEvent::DeviceAttached {
+        device: HardwareDeviceInfo {
+            device_key: "hid-28bd-0202-08400000-ff0a".into(),
+            name: "Shortcut Remote".into(),
+            vendor_id: 0x28BD,
+            product_id: 0x0202,
+            usage_page: Some(0xFF0A),
+            usage: Some(0x01),
+            transport: TransportKind::UsbHid,
+            service_uuids: vec![],
+            firmware_version: None,
+        },
+    });
+    assert_eq!(mgr.attached_devices().len(), 1);
+    assert_eq!(mgr.active_device_key(), Some("hid-28bd-0202-08400000-ff0a"));
+
+    // Lower-priority digitizer collection (0x000D) does not replace vendor (0xFF0A)
+    mgr.handle_event(&HardwareTransportEvent::DeviceAttached {
+        device: HardwareDeviceInfo {
+            device_key: "hid-28bd-0202-08400000-000d".into(),
+            name: "Shortcut Remote".into(),
+            vendor_id: 0x28BD,
+            product_id: 0x0202,
+            usage_page: Some(0x000D),
+            usage: Some(0x01),
+            transport: TransportKind::UsbHid,
+            service_uuids: vec![],
+            firmware_version: None,
+        },
+    });
+    assert_eq!(mgr.attached_devices().len(), 1);
+    assert_eq!(mgr.active_device_key(), Some("hid-28bd-0202-08400000-ff0a"));
+
+    // Switching to another distinct attached device (Stream Deck MK.2) keeps both active & selectable
+    mgr.handle_event(&HardwareTransportEvent::DeviceAttached {
+        device: HardwareDeviceInfo {
+            device_key: "hid-0fd9-0080-00114000-000c".into(),
+            name: "Stream Deck MK.2".into(),
+            vendor_id: 0x0FD9,
+            product_id: 0x0080,
+            usage_page: Some(0x000C),
+            usage: Some(0x01),
+            transport: TransportKind::UsbHid,
+            service_uuids: vec![],
+            firmware_version: None,
+        },
+    });
+    assert_eq!(mgr.attached_devices().len(), 2);
+    assert!(mgr.select_device("hid-0fd9-0080-00114000-000c"));
+    assert_eq!(mgr.active_device_key(), Some("hid-0fd9-0080-00114000-000c"));
+}

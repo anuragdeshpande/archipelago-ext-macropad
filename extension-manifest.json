@@ -1,7 +1,7 @@
 {
   "id": "com.archipelago.macropad",
   "name": "MacroPad",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "executable": "archipelago-macropad",
   "developer": "Archipelago",
   "category": "Productivity",

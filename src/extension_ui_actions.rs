@@ -3,7 +3,7 @@ use crate::engine::{switch_dial_mode, switch_layer};
 use crate::extension::{MacroPadState, SyncMask};
 use crate::learning::{LearningPhase, LearningSession};
 use crate::model::{preset_profile, ActionKind, ControlKind};
-use crate::transport::{command_to_ipc, HardwareTransportCommand};
+use crate::transport::HardwareTransportCommand;
 use crate::ui::{build_dial_mode_live_activity, build_layer_live_activity};
 use archipelago_sdk::traits::Context;
 use serde_json::Value;
@@ -37,8 +37,16 @@ impl MacroPadState {
             "select_device" => {
                 if let Some(id) = value.as_str().filter(|id| self.registry.get(id).is_some()) {
                     self.config.active_device_id = Some(id.into());
-                    self.selected_control_id = "k1".into();
+                    self.selected_control_id = self.active_device().controls.first().map(|c| c.id.clone()).unwrap_or_else(|| "k1".into());
                     return SyncMask::CONFIG_AND_SURFACES;
+                }
+            }
+            "select_attached_device" => {
+                if let Some(key) = value.as_str() {
+                    if self.transports.select_device(key) {
+                        self.refresh_active_device_state();
+                        return SyncMask::ALL;
+                    }
                 }
             }
             "select_profile" => {
@@ -153,10 +161,30 @@ impl MacroPadState {
                 self.config.onboarding_completed = true;
                 SyncMask::CONFIG_AND_SURFACES
             }
-            "ble_scan_start" => {
-                let (m, p) = command_to_ipc(&HardwareTransportCommand::StartBleScan { service_uuids: vec![ACK05_BLE_HID_SERVICE_UUID.into()] });
-                ctx.send_raw_event(m, p).await;
-                self.log_trace("BLE scan started");
+            "scan_devices" | "ble_scan_start" => {
+                let cmds = [
+                    HardwareTransportCommand::RescanDevices,
+                    HardwareTransportCommand::StartBleScan {
+                        service_uuids: vec![ACK05_BLE_HID_SERVICE_UUID.into(), "180F".into()],
+                    },
+                ];
+                self.send_transport_commands(&cmds, ctx).await;
+                let attached_len = self.transports.attached_devices().len();
+                self.scan_status = Some(if attached_len == 0 {
+                    "Scanning USB & Bluetooth devices… Ensure Input Monitoring and Bluetooth permissions are granted above.".into()
+                } else {
+                    format!("Rescanned hardware · {attached_len} device(s) connected.")
+                });
+                self.log_trace("SCAN hardware rescan + BLE scan requested");
+                SyncMask::SURFACES
+            }
+            "toggle_offline_preview" => {
+                self.offline_preview = !self.offline_preview;
+                SyncMask::SURFACES
+            }
+            "cancel_learning" => {
+                self.onboarding.active = false;
+                self.learning = LearningSession::from_blueprint(&self.active_device());
                 SyncMask::SURFACES
             }
             "start_learning" | "start_open_learning" => {
@@ -184,6 +212,7 @@ impl MacroPadState {
                     self.learning.advance_next();
                     if matches!(self.learning.phase(), LearningPhase::Completed) {
                         self.finalize_learned_device();
+                        self.onboarding.active = false;
                     }
                 }
                 SyncMask::SURFACES

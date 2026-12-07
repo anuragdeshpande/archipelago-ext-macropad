@@ -114,6 +114,7 @@ impl DeviceDriver for Ack05Driver {
 
     fn init_commands(&self, device_key: &str, transport: TransportKind) -> Vec<HardwareTransportCommand> {
         match transport {
+            TransportKind::BluetoothLe if device_key.starts_with("hid-") => Vec::new(),
             TransportKind::BluetoothLe => vec![HardwareTransportCommand::WriteBleCharacteristic {
                 device_key: device_key.into(),
                 service_uuid: ACK05_BLE_VENDOR_SERVICE_UUID.into(),

@@ -2,6 +2,14 @@ use crate::model::{DeviceDefinition, TransportKind};
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand, HardwareTransportEvent};
 use std::collections::HashMap;
 
+/// Result of attaching a device while deduplicating multiple HID/BLE endpoints of one physical controller.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AttachOutcome {
+    Inserted,
+    Replaced(String),
+    IgnoredDuplicate,
+}
+
 /// Tracks attached USB HID & BLE devices, hot-plug state, and sleep/wake recovery.
 #[derive(Debug, Default)]
 pub struct TransportManager {
@@ -43,44 +51,61 @@ impl TransportManager {
         &self.ble_adapter_state
     }
 
+    pub fn select_device(&mut self, device_key: &str) -> bool {
+        if self.attached.contains_key(device_key) {
+            self.active_device_key = Some(device_key.to_string());
+            true
+        } else {
+            false
+        }
+    }
+
     pub fn battery_for(&self, device_key: &str) -> Option<(u8, bool)> {
         self.last_battery_by_key.get(device_key).copied()
+    }
+
+    /// Inserts or upgrades an attached physical device, deduplicating multi-collection HID/BLE entries.
+    pub fn attach_or_replace(&mut self, device: &HardwareDeviceInfo) -> AttachOutcome {
+        let norm_name = normalize_ble_name(&device.name);
+        let duplicate_key = self
+            .attached
+            .iter()
+            .find(|(k, existing)| {
+                *k != &device.device_key && is_same_physical_device(existing, device, &norm_name)
+            })
+            .map(|(k, _)| k.clone());
+
+        let mut outcome = AttachOutcome::Inserted;
+        if let Some(existing_key) = duplicate_key {
+            if let Some(existing) = self.attached.get(&existing_key) {
+                if device_priority(device) < device_priority(existing) {
+                    return AttachOutcome::IgnoredDuplicate;
+                }
+            }
+            self.attached.remove(&existing_key);
+            if self.active_device_key.as_deref() == Some(existing_key.as_str()) {
+                self.active_device_key = Some(device.device_key.clone());
+            }
+            outcome = AttachOutcome::Replaced(existing_key);
+        }
+
+        if device.transport == TransportKind::BluetoothLe {
+            self.discovered_ble
+                .insert(device.device_key.clone(), device.clone());
+        }
+        self.attached
+            .insert(device.device_key.clone(), device.clone());
+        if self.active_device_key.is_none() {
+            self.active_device_key = Some(device.device_key.clone());
+        }
+        outcome
     }
 
     /// Processes an inbound transport event and updates connection state.
     pub fn handle_event(&mut self, event: &HardwareTransportEvent) {
         match event {
             HardwareTransportEvent::DeviceAttached { device } => {
-                // Handle BLE address rotation: if another BLE entry shares the same normalized name
-                // and service UUIDs, replace the stale key so reconnects stay seamless.
-                if device.transport == TransportKind::BluetoothLe {
-                    let norm_name = normalize_ble_name(&device.name);
-                    let stale_keys: Vec<String> = self
-                        .attached
-                        .iter()
-                        .filter(|(k, existing)| {
-                            *k != &device.device_key
-                                && existing.transport == TransportKind::BluetoothLe
-                                && normalize_ble_name(&existing.name) == norm_name
-                                && !norm_name.is_empty()
-                        })
-                        .map(|(k, _)| k.clone())
-                        .collect();
-                    for stale in stale_keys {
-                        self.attached.remove(&stale);
-                        if self.active_device_key.as_deref() == Some(&stale) {
-                            self.active_device_key = Some(device.device_key.clone());
-                        }
-                    }
-                    self.discovered_ble
-                        .insert(device.device_key.clone(), device.clone());
-                }
-
-                self.attached
-                    .insert(device.device_key.clone(), device.clone());
-                if self.active_device_key.is_none() {
-                    self.active_device_key = Some(device.device_key.clone());
-                }
+                let _ = self.attach_or_replace(device);
             }
             HardwareTransportEvent::DeviceDetached { device_key } => {
                 self.attached.remove(device_key);
@@ -137,4 +162,37 @@ impl TransportManager {
 
 fn normalize_ble_name(name: &str) -> String {
     name.trim().to_ascii_lowercase()
+}
+
+fn is_same_physical_device(
+    existing: &HardwareDeviceInfo,
+    incoming: &HardwareDeviceInfo,
+    incoming_norm_name: &str,
+) -> bool {
+    if existing.transport == incoming.transport
+        && existing.vendor_id != 0
+        && existing.vendor_id == incoming.vendor_id
+        && existing.product_id == incoming.product_id
+    {
+        return true;
+    }
+    let existing_norm = normalize_ble_name(&existing.name);
+    existing.transport == TransportKind::BluetoothLe
+        && incoming.transport == TransportKind::BluetoothLe
+        && !incoming_norm_name.is_empty()
+        && existing_norm == incoming_norm_name
+}
+
+fn device_priority(info: &HardwareDeviceInfo) -> u8 {
+    if info.usage_page == Some(0xFF0A) {
+        4
+    } else if info.vendor_id != 0 && info.usage_page == Some(0x000C) {
+        3
+    } else if info.vendor_id != 0 {
+        2
+    } else if info.usage_page.is_some() {
+        1
+    } else {
+        0
+    }
 }

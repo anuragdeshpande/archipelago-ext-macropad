@@ -93,6 +93,7 @@ pub enum HardwareTransportCommand {
         payload: Vec<u8>,
         with_response: bool,
     },
+    RescanDevices,
 }
 
 /// Encodes a `HardwareTransportCommand` into an Archipelago IPC `(method, payload)` pair.
@@ -158,6 +159,7 @@ pub fn command_to_ipc(cmd: &HardwareTransportCommand) -> (&'static str, serde_js
                 "with_response": with_response,
             }),
         ),
+        HardwareTransportCommand::RescanDevices => ("hardware_rescan", serde_json::json!({})),
     }
 }
 

@@ -1,19 +1,18 @@
 use crate::devices::ack05::{
     ACK05_BLE_HID_SERVICE_UUID, ACK05_BLE_VENDOR_SERVICE_UUID, ACK05_PRODUCT_ID, ACK05_VENDOR_ID,
-    ACK05_VENDOR_USAGE_PAGE,
 };
 use crate::devices::{DeviceDescriptorRegistry, DeviceDriver, ELGATO_VENDOR_ID};
 use crate::engine::{active_profile, active_profile_mut, ActionEngine};
 use crate::learning::LearningSession;
 use crate::model::{
     ActionKind, ControlBinding, DeviceDefinition, DeviceTelemetry, MacroPadConfig, MediaCommand,
-    MouseOperation, SystemOperation,
+    MouseOperation, SystemOperation, TransportKind,
 };
 use crate::storage::ConfigStore;
 use crate::transport::{command_to_ipc, HardwareTransportCommand, HidDeviceFilter, TransportManager};
 use crate::ui::{
-    build_dock_widget, build_settings_pane, build_settings_pane_json, OnboardingState,
-    SettingsRenderState,
+    build_dock_widget, build_settings_pane, build_settings_pane_json, AttachedDeviceSummary,
+    OnboardingState, SettingsRenderState,
 };
 use archipelago_sdk::events::ExtensionEvent;
 use archipelago_sdk::manifest::{Category, ExtensionManifest, ExtensionManifestBuilder, Permission, Surface};
@@ -50,6 +49,8 @@ pub struct MacroPadState {
     pub learning: LearningSession,
     pub onboarding: OnboardingState,
     pub selected_control_id: String,
+    pub offline_preview: bool,
+    pub scan_status: Option<String>,
     pub diagnostics_logs: Vec<String>,
     pub exported_json_preview: Option<String>,
     pub low_battery_alerted: HashSet<String>,
@@ -76,6 +77,8 @@ impl MacroPadState {
             learning: LearningSession::from_blueprint(&blueprint),
             onboarding: OnboardingState::default(),
             selected_control_id: "k1".into(),
+            offline_preview: false,
+            scan_status: None,
             diagnostics_logs: Vec::new(),
             exported_json_preview: None,
             low_battery_alerted: HashSet::new(),
@@ -104,25 +107,50 @@ impl MacroPadState {
     fn with_render_state<R>(&self, f: impl FnOnce(&SettingsRenderState<'_>) -> R) -> R {
         let active_dev = self.active_device();
         let devices = self.registry.list();
+        let all_defs = self.registry.all_cloned();
         let active_controls = self.transports.active_device_key()
             .and_then(|k| self.drivers.get(k))
             .map(|d| d.active_control_ids())
             .unwrap_or_default();
         let audit = (!self.learning.learned_signatures().is_empty())
             .then(|| self.learning.audit_coverage(&active_dev));
+        let raw_attached = self.transports.attached_devices();
+        let attached_summaries: Vec<AttachedDeviceSummary<'_>> = raw_attached
+            .iter()
+            .map(|dev| {
+                let (battery_percent, is_charging) = self
+                    .transports
+                    .battery_for(&dev.device_key)
+                    .map(|(p, c)| (Some(p), c))
+                    .unwrap_or((None, false));
+                let matched = TransportManager::match_definition(dev, &all_defs);
+                AttachedDeviceSummary {
+                    device_key: &dev.device_key,
+                    display_name: matched.map(|m| m.name.as_str()).unwrap_or(&dev.name),
+                    transport_label: transport_label(dev.transport),
+                    battery_percent,
+                    is_charging,
+                    has_blueprint: matched.is_some() || self.drivers.contains_key(&dev.device_key),
+                }
+            })
+            .collect();
 
         f(&SettingsRenderState {
             config: &self.config,
             telemetry: self.telemetry.as_ref(),
             devices: &devices,
             active_device: &active_dev,
+            attached_devices: &attached_summaries,
+            active_attached_key: self.transports.active_device_key(),
             selected_control_id: &self.selected_control_id,
             active_control_ids: &active_controls,
             learning_phase: self.learning.phase(),
             learned_count: self.learning.learned_signatures().len(),
             audit_report: audit.as_ref(),
             onboarding: &self.onboarding,
-            connected_count: self.transports.attached_devices().len(),
+            offline_preview: self.offline_preview,
+            scan_status: self.scan_status.as_deref(),
+            connected_count: attached_summaries.len(),
             diagnostics_logs: &self.diagnostics_logs,
             exported_json_preview: self.exported_json_preview.as_deref(),
         })
@@ -213,7 +241,7 @@ impl ArchipelagoExtension for MacroPadExtension {
     fn manifest(&self) -> ExtensionManifest {
         ExtensionManifestBuilder::new("com.archipelago.macropad")
             .name("MacroPad")
-            .version("0.1.0")
+            .version("0.1.1")
             .summary("Cross-platform generic macropad, dial, and touch-deck controller.")
             .description("Control XP-Pen ACK05, Elgato Stream Deck, and any learnable BLE or USB HID macropad natively in Archipelago.")
             .icon("dial.medium.fill")
@@ -237,13 +265,14 @@ impl ArchipelagoExtension for MacroPadExtension {
         let cmds = [
             HardwareTransportCommand::SubscribeHid {
                 filters: vec![
-                    HidDeviceFilter { vendor_id: Some(ACK05_VENDOR_ID), product_id: Some(ACK05_PRODUCT_ID), usage_page: Some(ACK05_VENDOR_USAGE_PAGE), usage: None },
+                    HidDeviceFilter { vendor_id: Some(ACK05_VENDOR_ID), product_id: Some(ACK05_PRODUCT_ID), usage_page: None, usage: None },
                     HidDeviceFilter { vendor_id: Some(ELGATO_VENDOR_ID), product_id: None, usage_page: None, usage: None },
                 ],
             },
             HardwareTransportCommand::SubscribeBle {
                 service_uuids: vec![ACK05_BLE_HID_SERVICE_UUID.into(), "180F".into(), ACK05_BLE_VENDOR_SERVICE_UUID.into()],
             },
+            HardwareTransportCommand::RescanDevices,
         ];
         self.state.send_transport_commands(&cmds, ctx).await;
         ctx.send_raw_event("subscribe_host_events", json!({ "events": ["frontmost_app"] })).await;
@@ -292,5 +321,13 @@ mod tests {
         assert!(manifest.permissions.iter().all(|p| !p.justification.is_empty()));
         assert!(ext.settings_pane().is_some());
         assert!(ext.dock_widget().is_some());
+    }
+}
+
+fn transport_label(kind: TransportKind) -> &'static str {
+    match kind {
+        TransportKind::UsbHid => "USB",
+        TransportKind::UsbWirelessDongle => "USB Dongle",
+        TransportKind::BluetoothLe => "Bluetooth LE",
     }
 }

@@ -1,4 +1,4 @@
-use crate::model::{ActionKind, ControlDefinition, LayerDefinition, MacroPadConfig};
+use crate::model::{ActionKind, ControlDefinition, ControlKind, LayerDefinition, MacroPadConfig};
 use crate::ui::builders::{disclosure, opt, picker, section, text_input};
 use crate::ui::keymap::short_action_label;
 use archipelago_sdk::sdui::{SDUINode, ShortcutRecorderNode, StepperNode};
@@ -16,7 +16,7 @@ const ACTION_KINDS: &[(&str, &str)] = &[
     ("disabled", "Disabled"),
 ];
 
-/// Builds the Selected Control Binding Inspector section (label, primary action, shortcut, tap/hold).
+/// Builds the Selected Control Binding Inspector showing only fields relevant to the chosen action & control kind.
 pub fn build_control_inspector_section(
     config: &MacroPadConfig,
     ctrl: &ControlDefinition,
@@ -45,7 +45,10 @@ pub fn build_control_inspector_section(
     let mut children = vec![
         text_input("control_label_input", "Custom Key Label", custom_label, Some(&ctrl.label), false, "edit_control_label", true),
         picker("control_action_kind_picker", "Primary Action", Some(&short_action_label(primary)), Some("bolt.fill"), action_kind_id, action_options, "edit_control_action_kind", None),
-        SDUINode::ShortcutRecorder(ShortcutRecorderNode {
+    ];
+
+    if matches!(primary, ActionKind::Shortcut { .. }) {
+        children.push(SDUINode::ShortcutRecorder(ShortcutRecorderNode {
             id: "control_shortcut_recorder".into(),
             label: "Record Shortcut".into(),
             subtitle: Some("Click to capture a keyboard shortcut for this control.".into()),
@@ -54,8 +57,19 @@ pub fn build_control_inspector_section(
             allow_double_tap: false,
             allow_clear: true,
             info_text: None,
-        }),
-        disclosure(
+        }));
+    }
+
+    if let Some((field_label, placeholder, target)) = match primary {
+        ActionKind::LaunchApp { app_identifier } => Some(("Target Application ID", "com.apple.Terminal", app_identifier.as_str())),
+        ActionKind::OpenUrl { url } => Some(("Target URL", "https://...", url.as_str())),
+        _ => None,
+    } {
+        children.push(text_input("control_target_input", field_label, target, Some(placeholder), false, "edit_control_target", true));
+    }
+
+    if ctrl.kind == ControlKind::Button {
+        children.push(disclosure(
             "hold_action_group",
             "Dual-Function Tap / Hold",
             Some(format!("Hold Action: {hold_summary} · {}ms", config.hold_threshold_ms)),
@@ -73,16 +87,8 @@ pub fn build_control_inspector_section(
                 action_id: "hold_threshold_ms".into(),
                 is_disabled: false,
             })],
-        ),
-    ];
-
-    if let Some(target) = match primary {
-        ActionKind::LaunchApp { app_identifier } => Some(app_identifier.as_str()),
-        ActionKind::OpenUrl { url } => Some(url.as_str()),
-        _ => None,
-    } {
-        children.push(text_input("control_target_input", "Target App ID or URL", target, Some("com.apple.Terminal or https://..."), false, "edit_control_target", true));
+        ));
     }
 
-    section("control_inspector_section", &format!("Selected Control · {}", ctrl.label), None, children)
+    section("control_inspector_section", &format!("Key Binding · {}", ctrl.label), None, children)
 }
