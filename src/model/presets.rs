@@ -1,13 +1,11 @@
 use crate::model::{
-    ActionKind, AppProfile, ControlBinding, DialModeDefinition, LayerDefinition, MediaCommand,
-    MouseOperation, SystemOperation,
+    ActionKind, AppProfile, ControlBinding, DeviceDefinition, DialModeDefinition, LayerDefinition,
+    MediaCommand, MouseOperation,
 };
+use std::collections::HashSet;
 
 enum Spec {
     Key(&'static str, &'static [&'static str]),
-    Media(MediaCommand),
-    Sys(SystemOperation),
-    Cheat,
     Layer,
     Dial,
 }
@@ -19,37 +17,37 @@ impl Spec {
                 key: (*k).into(),
                 modifiers: mods.iter().map(|s| (*s).into()).collect(),
             },
-            Spec::Media(c) => ActionKind::MediaControl { command: *c },
-            Spec::Sys(a) => ActionKind::SystemAction { action: *a },
-            Spec::Cheat => ActionKind::ToggleCheatSheet,
             Spec::Layer => ActionKind::SwitchLayer { target_layer_id: None },
             Spec::Dial => ActionKind::SwitchDialMode { target_mode_id: None },
         }
     }
 }
 
-fn layer(id: &str, name: &str, rows: &[(&str, &str, Spec, Option<Spec>)]) -> LayerDefinition {
+fn layer(id: &str, name: &str, rows: &[(&str, &str, Spec)]) -> LayerDefinition {
     LayerDefinition {
         id: id.into(),
         name: name.into(),
         enabled: true,
         bindings: rows
             .iter()
-            .map(|(cid, label, primary, hold)| ControlBinding {
+            .map(|(cid, label, primary)| ControlBinding {
                 control_id: (*cid).into(),
                 custom_label: Some((*label).into()),
                 primary_action: primary.to_action(),
-                hold_action: hold.as_ref().map(Spec::to_action),
+                hold_action: None,
             })
             .collect(),
     }
 }
 
 fn shortcut(key: &str, mods: &[&str]) -> ActionKind {
-    ActionKind::Shortcut { key: key.into(), modifiers: mods.iter().map(|s| (*s).into()).collect() }
+    ActionKind::Shortcut {
+        key: key.into(),
+        modifiers: mods.iter().map(|s| (*s).into()).collect(),
+    }
 }
 
-/// Default dial modes shared by presets (`W1`–`W4`).
+/// Default dial modes for devices featuring a `RotaryEncoder` (`W1`–`W4`).
 pub fn default_dial_modes() -> Vec<DialModeDefinition> {
     [
         ("w1", "Zoom", shortcut("=", &["command"]), shortcut("-", &["command"])),
@@ -67,103 +65,99 @@ pub fn default_dial_modes() -> Vec<DialModeDefinition> {
     .collect()
 }
 
-/// Default Global profile with practical G1–G4 bindings across 11 buttons (`k1`–`k11`).
-pub fn default_global_profile() -> AppProfile {
-    use MediaCommand::*;
-    let g1 = layer("g1", "Group 1", &[
-        ("k1", "Undo", Spec::Key("z", &["command"]), None),
-        ("k2", "Redo", Spec::Key("z", &["command", "shift"]), None),
-        ("k3", "Copy", Spec::Key("c", &["command"]), None),
-        ("k4", "Paste", Spec::Key("v", &["command"]), None),
-        ("k5", "Save", Spec::Key("s", &["command"]), None),
-        ("k6", "Play/Pause", Spec::Media(PlayPause), Some(Spec::Media(Mute))),
-        ("k7", "Mission Control", Spec::Sys(SystemOperation::MissionControl), None),
-        ("k8", "Find", Spec::Key("f", &["command"]), None),
-        ("k9", "Cheat Sheet", Spec::Cheat, None),
-        ("k10", "Next Bank", Spec::Layer, None),
-        ("k11", "Dial Mode", Spec::Dial, None),
-    ]);
-    let g2 = layer("g2", "Group 2 (Media)", &[
-        ("k1", "Prev Track", Spec::Media(PreviousTrack), None),
-        ("k2", "Play/Pause", Spec::Media(PlayPause), None),
-        ("k3", "Next Track", Spec::Media(NextTrack), None),
-        ("k4", "Vol Down", Spec::Media(VolumeDown), None),
-        ("k5", "Mute", Spec::Media(Mute), None),
-        ("k6", "Vol Up", Spec::Media(VolumeUp), None),
-        ("k10", "Next Bank", Spec::Layer, None),
-        ("k11", "Dial Mode", Spec::Dial, None),
-    ]);
+/// Clean default Global profile starting with unassigned keys (`g1`–`g4`, zero demo shortcuts).
+pub fn default_clean_global_profile(has_rotary: bool) -> AppProfile {
     AppProfile {
         id: "global".into(),
         name: "Global".into(),
         app_identifier: None,
         active_layer_id: "g1".into(),
-        active_dial_mode_id: "w1".into(),
-        layers: vec![g1, g2, layer("g3", "Group 3", &[]), layer("g4", "Group 4", &[])],
-        dial_modes: default_dial_modes(),
+        active_dial_mode_id: if has_rotary { "w1".into() } else { String::new() },
+        layers: vec![
+            layer("g1", "Bank 1", &[]),
+            layer("g2", "Bank 2", &[]),
+            layer("g3", "Bank 3", &[]),
+            layer("g4", "Bank 4", &[]),
+        ],
+        dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
     }
 }
 
-/// Builds a quick-start application preset profile (`"xcode"`, `"finder"`, `"browser"`, or `"creative"`).
-pub fn preset_profile(preset_id: &str) -> Option<AppProfile> {
-    let (id, name, app_id, dial, rows): (&str, &str, &str, &str, &[(&str, &str, Spec, Option<Spec>)]) = match preset_id {
+/// Builds an optional application preset profile filtered to the given device's real controls.
+pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> Option<AppProfile> {
+    let valid_ids: HashSet<&str> = device.controls.iter().map(|c| c.id.as_str()).collect();
+    let has_rotary = device.controls.iter().any(|c| c.kind == crate::model::ControlKind::RotaryEncoder);
+
+    let (id, name, app_id, dial, rows): (&str, &str, &str, &str, &[(&str, &str, Spec)]) = match preset_id {
         "xcode" => ("xcode", "Xcode", "com.apple.dt.Xcode", "w2", &[
-            ("k1", "Build", Spec::Key("b", &["command"]), None),
-            ("k2", "Run", Spec::Key("r", &["command"]), None),
-            ("k3", "Test", Spec::Key("u", &["command"]), None),
-            ("k4", "Clean", Spec::Key("k", &["command", "shift"]), None),
-            ("k5", "Open Quickly", Spec::Key("o", &["command", "shift"]), None),
-            ("k6", "Step Over", Spec::Key("f6", &[]), None),
-            ("k7", "Continue", Spec::Key("y", &["command", "control"]), None),
-            ("k8", "Comment", Spec::Key("/", &["command"]), None),
-            ("k10", "Next Bank", Spec::Layer, None),
-            ("k11", "Dial Mode", Spec::Dial, None),
+            ("k1", "Build", Spec::Key("b", &["command"])),
+            ("k2", "Run", Spec::Key("r", &["command"])),
+            ("k3", "Test", Spec::Key("u", &["command"])),
+            ("k4", "Clean", Spec::Key("k", &["command", "shift"])),
+            ("k5", "Open Quickly", Spec::Key("o", &["command", "shift"])),
+            ("k6", "Step Over", Spec::Key("f6", &[])),
+            ("k7", "Continue", Spec::Key("y", &["command", "control"])),
+            ("k8", "Comment", Spec::Key("/", &["command"])),
+            ("k10", "Next Bank", Spec::Layer),
+            ("k11", "Dial Mode", Spec::Dial),
         ]),
         "finder" => ("finder", "Finder", "com.apple.finder", "w2", &[
-            ("k1", "New Folder", Spec::Key("n", &["command", "shift"]), None),
-            ("k2", "Get Info", Spec::Key("i", &["command"]), None),
-            ("k3", "Duplicate", Spec::Key("d", &["command"]), None),
-            ("k4", "Quick Look", Spec::Key("space", &[]), None),
-            ("k5", "Trash", Spec::Key("backspace", &["command"]), None),
-            ("k6", "Go Back", Spec::Key("[", &["command"]), None),
-            ("k7", "Go Forward", Spec::Key("]", &["command"]), None),
-            ("k10", "Next Bank", Spec::Layer, None),
-            ("k11", "Dial Mode", Spec::Dial, None),
+            ("k1", "New Folder", Spec::Key("n", &["command", "shift"])),
+            ("k2", "Get Info", Spec::Key("i", &["command"])),
+            ("k3", "Duplicate", Spec::Key("d", &["command"])),
+            ("k4", "Quick Look", Spec::Key("space", &[])),
+            ("k5", "Trash", Spec::Key("backspace", &["command"])),
+            ("k6", "Go Back", Spec::Key("[", &["command"])),
+            ("k7", "Go Forward", Spec::Key("]", &["command"])),
+            ("k10", "Next Bank", Spec::Layer),
+            ("k11", "Dial Mode", Spec::Dial),
         ]),
-        "browser" => ("browser", "Browser (Safari)", "com.apple.Safari", "w2", &[
-            ("k1", "New Tab", Spec::Key("t", &["command"]), None),
-            ("k2", "Close Tab", Spec::Key("w", &["command"]), None),
-            ("k3", "Reopen Tab", Spec::Key("t", &["command", "shift"]), None),
-            ("k4", "Reload", Spec::Key("r", &["command"]), None),
-            ("k5", "Prev Tab", Spec::Key("[", &["command", "shift"]), None),
-            ("k6", "Next Tab", Spec::Key("]", &["command", "shift"]), None),
-            ("k7", "Back", Spec::Key("[", &["command"]), None),
-            ("k8", "Forward", Spec::Key("]", &["command"]), None),
-            ("k10", "Next Bank", Spec::Layer, None),
-            ("k11", "Dial Mode", Spec::Dial, None),
+        "browser" => ("browser", "Safari", "com.apple.Safari", "w2", &[
+            ("k1", "New Tab", Spec::Key("t", &["command"])),
+            ("k2", "Close Tab", Spec::Key("w", &["command"])),
+            ("k3", "Reopen Tab", Spec::Key("t", &["command", "shift"])),
+            ("k4", "Reload", Spec::Key("r", &["command"])),
+            ("k5", "Prev Tab", Spec::Key("[", &["command", "shift"])),
+            ("k6", "Next Tab", Spec::Key("]", &["command", "shift"])),
+            ("k7", "Back", Spec::Key("[", &["command"])),
+            ("k8", "Forward", Spec::Key("]", &["command"])),
+            ("k10", "Next Bank", Spec::Layer),
+            ("k11", "Dial Mode", Spec::Dial),
         ]),
         "creative" => ("creative", "Creative Suite", "com.adobe.Photoshop", "w4", &[
-            ("k1", "Undo", Spec::Key("z", &["command"]), None),
-            ("k2", "Redo", Spec::Key("z", &["command", "shift"]), None),
-            ("k3", "Brush", Spec::Key("b", &[]), None),
-            ("k4", "Eraser", Spec::Key("e", &[]), None),
-            ("k5", "Lasso", Spec::Key("l", &[]), None),
-            ("k6", "Hand", Spec::Key("h", &[]), None),
-            ("k7", "Fit Screen", Spec::Key("0", &["command"]), None),
-            ("k8", "Deselect", Spec::Key("d", &["command"]), None),
-            ("k10", "Next Bank", Spec::Layer, None),
-            ("k11", "Dial Mode", Spec::Dial, None),
+            ("k1", "Undo", Spec::Key("z", &["command"])),
+            ("k2", "Redo", Spec::Key("z", &["command", "shift"])),
+            ("k3", "Brush", Spec::Key("b", &[])),
+            ("k4", "Eraser", Spec::Key("e", &[])),
+            ("k5", "Lasso", Spec::Key("l", &[])),
+            ("k6", "Hand", Spec::Key("h", &[])),
+            ("k7", "Fit Screen", Spec::Key("0", &["command"])),
+            ("k8", "Deselect", Spec::Key("d", &["command"])),
+            ("k10", "Next Bank", Spec::Layer),
+            ("k11", "Dial Mode", Spec::Dial),
         ]),
         _ => return None,
     };
+
+    let filtered: Vec<(&str, &str, Spec)> = rows
+        .iter()
+        .filter(|(cid, _, spec)| {
+            valid_ids.contains(cid) && (has_rotary || !matches!(spec, Spec::Dial))
+        })
+        .map(|(cid, lbl, spec)| (*cid, *lbl, match spec {
+            Spec::Key(k, m) => Spec::Key(k, m),
+            Spec::Layer => Spec::Layer,
+            Spec::Dial => Spec::Dial,
+        }))
+        .collect();
 
     Some(AppProfile {
         id: id.into(),
         name: name.into(),
         app_identifier: Some(app_id.into()),
         active_layer_id: "g1".into(),
-        active_dial_mode_id: dial.into(),
-        layers: vec![layer("g1", "Group 1", rows), layer("g2", "Group 2", &[])],
-        dial_modes: default_dial_modes(),
+        active_dial_mode_id: if has_rotary { dial.into() } else { String::new() },
+        layers: vec![layer("g1", "Bank 1", &filtered), layer("g2", "Bank 2", &[])],
+        dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
     })
 }

@@ -1,9 +1,11 @@
 use crate::devices::driver::{DeviceDriver, DriverDecodeOutput};
+use crate::devices::streamdeck_render::render_key_tile_jpeg;
 use crate::model::{
     ActionKind, ControlDefinition, ControlGeometry, ControlKind, ControlShape, DeviceDefinition,
     LayerDefinition, PacketNormalizer, RawPacket, RawSignalSignature, TransportKind,
 };
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand};
+use crate::ui::short_action_label;
 
 pub const ELGATO_VENDOR_ID: u16 = 0x0FD9;
 pub const STREAMDECK_MK2_PID: u16 = 0x0080;
@@ -107,22 +109,14 @@ impl StreamDeckDriver {
         Some(Self { spec, normalizer: PacketNormalizer::new(streamdeck_blueprint_for(spec)) })
     }
 
-    /// Encodes a clean-room baseline JPEG payload embedding key metadata + SOI..EOI framing.
+    /// Encodes a clean-room 72x72 Baseline YCbCr JPEG (rotated 180° for Stream Deck MK.2 LCD orientation).
     pub fn render_key_jpeg(label: &str, accent_rgb: [u8; 3]) -> Vec<u8> {
-        let meta = format!("archipelago:{label}:{:02X}{:02X}{:02X}", accent_rgb[0], accent_rgb[1], accent_rgb[2]);
-        let com_len = (meta.len() + 2) as u16;
-        let mut bytes = Vec::with_capacity(64 + meta.len());
-        bytes.extend_from_slice(&[
-            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
-            0xFF, 0xFE,
-        ]);
-        bytes.extend_from_slice(&com_len.to_be_bytes());
-        bytes.extend_from_slice(meta.as_bytes());
-        bytes.extend_from_slice(&[
-            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x48, 0x00, 0x48, 0x01, 0x01, 0x11, 0x00,
-            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x7F, 0x00, 0xFF, 0xD9,
-        ]);
-        bytes
+        render_key_tile_jpeg(72, label, 1, !label.trim().is_empty(), accent_rgb)
+    }
+
+    /// Encodes a clean-room key tile sized for this hardware model's LCD pixels.
+    pub fn render_key_jpeg_for_slot(&self, label: &str, key_number: usize, is_bound: bool, accent_rgb: [u8; 3]) -> Vec<u8> {
+        render_key_tile_jpeg(self.spec.icon_size_px, label, key_number, is_bound, accent_rgb)
     }
 
     /// Splits an encoded key image into 1024-byte HID output reports (`report_id 0x02`).
@@ -162,11 +156,35 @@ impl DeviceDriver for StreamDeckDriver {
     }
 
     fn init_commands(&self, device_key: &str, _transport: TransportKind) -> Vec<HardwareTransportCommand> {
-        self.set_brightness_commands(device_key, 80)
+        // MK.2 / XL / v2 / Plus exit the factory logo screen upon receiving Reset/Wake feature report [0x03, 0x02, ...].
+        let mut reset_payload = vec![0u8; 32];
+        reset_payload[..2].copy_from_slice(&[0x03, 0x02]);
+        let mut cmds = vec![HardwareTransportCommand::SendHidFeatureReport {
+            device_key: device_key.into(),
+            report_id: 0x03,
+            payload: reset_payload,
+        }];
+        cmds.extend(self.set_brightness_commands(device_key, 80));
+        cmds
     }
 
     fn decode_report(&mut self, report_id: u8, payload: &[u8]) -> DriverDecodeOutput {
-        let packet = RawPacket { report_id, payload: payload.to_vec() };
+        // Support both raw macOS IOHIDDevice reports (byte 0 = report_id 0x01) and OS-stripped reports
+        // where payload starts directly at [0x00, key_count, 0x00, key0..].
+        let key_count = self.spec.rows * self.spec.cols;
+        let normalized_payload = if report_id == 0x01
+            && self.spec.button_offset == 4
+            && payload.first().copied() != Some(0x01)
+            && payload.get(1).copied() == Some(key_count as u8)
+        {
+            let mut full = Vec::with_capacity(payload.len() + 1);
+            full.push(0x01);
+            full.extend_from_slice(payload);
+            full
+        } else {
+            payload.to_vec()
+        };
+        let packet = RawPacket { report_id, payload: normalized_payload };
         DriverDecodeOutput { events: self.normalizer.normalize(&packet), battery_percent: None, is_charging: None }
     }
 
@@ -201,14 +219,18 @@ impl DeviceDriver for StreamDeckDriver {
             .filter(|(_, c)| c.has_display_lcd)
             .flat_map(|(idx, ctrl)| {
                 let active = layer.bindings.iter().find(|b| b.control_id == ctrl.id);
-                let (label, accent) = match active {
+                let (label, is_bound, accent) = match active {
                     Some(b) if !matches!(b.primary_action, ActionKind::Disabled) => (
-                        b.custom_label.as_deref().unwrap_or(&ctrl.label),
+                        b.custom_label
+                            .clone()
+                            .unwrap_or_else(|| short_action_label(&b.primary_action)),
+                        true,
                         [0x0D, 0xFD, 0xCA],
                     ),
-                    _ => ("", [0x1C, 0x1C, 0x1E]),
+                    _ => (String::new(), false, [0x22, 0x24, 0x2A]),
                 };
-                Self::packetize_mk2_image(idx as u8, &Self::render_key_jpeg(label, accent))
+                let jpeg = self.render_key_jpeg_for_slot(&label, idx + 1, is_bound, accent);
+                Self::packetize_mk2_image(idx as u8, &jpeg)
                     .into_iter()
                     .map(move |payload| HardwareTransportCommand::SendHidOutputReport {
                         device_key: device_key.into(),

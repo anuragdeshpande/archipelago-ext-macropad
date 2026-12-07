@@ -1,11 +1,11 @@
 use crate::devices::ack05::ACK05_VENDOR_USAGE_PAGE;
 use crate::devices::{driver_for_device, ELGATO_VENDOR_ID};
-use crate::engine::{active_layer, EngineOutcome};
+use crate::engine::{active_layer, ActionEngine, EngineOutcome};
 use crate::extension::{MacroPadState, SyncMask};
 use crate::learning::{LearningFrameOutcome, LearningPhase};
-use crate::model::{DeviceTelemetry, TransportKind};
+use crate::model::{DeviceConfig, DeviceTelemetry, TransportKind};
 use crate::transport::manager::AttachOutcome;
-use crate::transport::{parse_host_event, HardwareTransportEvent, TransportManager};
+use crate::transport::{parse_host_event, HardwareTransportEvent};
 use crate::ui::{
     build_connection_live_activity, build_dial_mode_live_activity, build_layer_live_activity,
     build_low_battery_live_activity,
@@ -15,50 +15,45 @@ use serde_json::Value;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl MacroPadState {
-    pub fn refresh_active_device_state(&mut self) {
-        let Some(active) = self.transports.active_device().cloned() else {
-            self.telemetry = None;
-            return;
-        };
-        let defs = self.registry.all_cloned();
-        let bp = self
-            .drivers
-            .get(&active.device_key)
-            .map(|d| d.blueprint())
-            .or_else(|| TransportManager::match_definition(&active, &defs).cloned());
-
-        let (battery_percent, is_charging) = self
-            .transports
-            .battery_for(&active.device_key)
-            .map(|(p, c)| (Some(p), c))
-            .unwrap_or((None, false));
-
-        let display_name = bp.as_ref().map(|b| b.name.clone()).unwrap_or_else(|| active.name.clone());
-        let dev_id = bp.as_ref().map(|b| b.id.clone()).unwrap_or_else(|| active.device_key.clone());
-        if let Some(first_ctrl) = bp.as_ref().and_then(|b| b.controls.first()) {
-            let valid_sel = bp.as_ref().is_some_and(|b| b.controls.iter().any(|c| c.id == self.selected_control_id));
-            if !valid_sel {
-                self.selected_control_id = first_ctrl.id.clone();
+    pub fn handle_frontmost_app_changed(&mut self, app: Option<&str>) -> SyncMask {
+        let mut any_changed = false;
+        let attached_keys: Vec<String> = self.drivers.keys().cloned().collect();
+        for key in attached_keys {
+            let dev_id = self.drivers[&key].blueprint().id;
+            if let Some(dev_cfg) = self.config.devices.get_mut(&dev_id) {
+                let eng = self.engines.entry(key).or_default();
+                if eng.set_frontmost_app(app, dev_cfg) {
+                    any_changed = true;
+                }
             }
         }
-        self.config.active_device_id = bp.map(|b| b.id);
-        self.telemetry = Some(DeviceTelemetry {
-            device_id: dev_id,
-            device_name: display_name,
-            connected: true,
-            transport: active.transport,
-            battery_percent,
-            is_charging,
-            firmware_version: active.firmware_version,
-        });
+        if any_changed {
+            self.log_trace(format!("APP -> {}", app.unwrap_or("unknown")));
+            SyncMask::ALL
+        } else {
+            SyncMask::NONE
+        }
     }
 
     pub async fn sync_device_lcd_layer(&self, ctx: &Context) {
-        let Some(layer) = active_layer(&self.config) else { return; };
+        if !self.config.enabled {
+            return;
+        }
         for (key, drv) in &self.drivers {
-            let cmds = drv.render_layer_commands(key, layer, &drv.blueprint());
-            if !cmds.is_empty() {
-                self.send_transport_commands(&cmds, ctx).await;
+            let bp = drv.blueprint();
+            if !bp.controls.iter().any(|c| c.has_display_lcd) {
+                continue;
+            }
+            let default_cfg = DeviceConfig::clean_for_device(&bp);
+            let dev_cfg = self.config.device_config(&bp.id).unwrap_or(&default_cfg);
+            if !dev_cfg.enabled {
+                continue;
+            }
+            if let Some(layer) = active_layer(dev_cfg) {
+                let cmds = drv.render_layer_commands(key, layer, &bp);
+                if !cmds.is_empty() {
+                    self.send_transport_commands(&cmds, ctx).await;
+                }
             }
         }
     }
@@ -74,6 +69,8 @@ impl MacroPadState {
                     AttachOutcome::IgnoredDuplicate => return SyncMask::NONE,
                     AttachOutcome::Replaced(old_key) => {
                         self.drivers.remove(&old_key);
+                        self.engines.remove(&old_key);
+                        self.telemetry_by_key.remove(&old_key);
                     }
                     AttachOutcome::Inserted => {}
                 }
@@ -81,18 +78,47 @@ impl MacroPadState {
                     "ATTACH {} ({:04X}:{:04X}) via {:?}",
                     device.name, device.vendor_id, device.product_id, device.transport
                 ));
-                if let Some(drv) = driver_for_device(&device, &self.registry) {
+                let bp = if let Some(drv) = driver_for_device(&device, &self.registry) {
+                    let bp = drv.blueprint();
+                    let dev_cfg = self.config.ensure_device_config(&bp).clone();
                     let allow_hid_init = !device.device_key.starts_with("hid-")
                         || (device.transport != TransportKind::BluetoothLe
                             && device.usage_page.is_none_or(|p| p == ACK05_VENDOR_USAGE_PAGE || device.vendor_id == ELGATO_VENDOR_ID));
-                    if allow_hid_init {
-                        let init_cmds = drv.init_commands(&device.device_key, device.transport);
-                        self.send_transport_commands(&init_cmds, ctx).await;
+                    if allow_hid_init && self.config.enabled && dev_cfg.enabled {
+                        self.send_transport_commands(&drv.init_commands(&device.device_key, device.transport), ctx).await;
+                        if dev_cfg.display_brightness != 80 {
+                            self.send_transport_commands(&drv.set_brightness_commands(&device.device_key, dev_cfg.display_brightness), ctx).await;
+                        }
                     }
                     self.drivers.insert(device.device_key.clone(), drv);
-                }
+                    self.engines.entry(device.device_key.clone()).or_insert_with(ActionEngine::new);
+                    bp
+                } else {
+                    self.definition_for_attached(&device)
+                };
+
+                self.selected_controls
+                    .entry(bp.id.clone())
+                    .or_insert_with(|| bp.controls.first().map(|c| c.id.clone()).unwrap_or_else(|| "k1".into()));
+
+                let (battery_percent, is_charging) = self
+                    .transports
+                    .battery_for(&device.device_key)
+                    .map(|(p, c)| (Some(p), c))
+                    .unwrap_or((None, false));
+                self.telemetry_by_key.insert(
+                    device.device_key.clone(),
+                    DeviceTelemetry {
+                        device_id: bp.id,
+                        device_name: device.name.clone(),
+                        connected: true,
+                        transport: device.transport,
+                        battery_percent,
+                        is_charging,
+                        firmware_version: device.firmware_version,
+                    },
+                );
                 self.scan_status = Some(format!("Connected: {}", device.name));
-                self.refresh_active_device_state();
                 if self.config.show_live_activity_toasts {
                     ctx.update_live_activity(build_connection_live_activity(&device.name, true)).await;
                 }
@@ -105,9 +131,10 @@ impl MacroPadState {
                     return SyncMask::NONE;
                 };
                 self.drivers.remove(&device_key);
+                self.engines.remove(&device_key);
+                self.telemetry_by_key.remove(&device_key);
                 self.low_battery_alerted.remove(&device_key);
                 self.log_trace(format!("DETACH {device_key}"));
-                self.refresh_active_device_state();
                 if self.transports.attached_devices().is_empty() {
                     self.scan_status = Some(format!("Disconnected: {name}"));
                 }
@@ -135,7 +162,7 @@ impl MacroPadState {
                     }
                 }
                 self.send_transport_commands(&self.transports.ble_reconnect_commands(), ctx).await;
-                SyncMask::NONE
+                SyncMask { persist: false, lcd: true, surfaces: false }
             }
             HardwareTransportEvent::InputReport { device_key, packet } => {
                 self.handle_input_report(&device_key, packet.report_id, &packet.payload, ctx).await
@@ -149,10 +176,12 @@ impl MacroPadState {
     }
 
     async fn handle_input_report(&mut self, device_key: &str, report_id: u8, payload: &[u8], ctx: &Context) -> SyncMask {
-        let hex = payload.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
+        let hex = payload.iter().take(24).map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(" ");
         self.log_trace(format!("HID/BLE [{device_key}] id=0x{report_id:02X} [{hex}]"));
 
-        if matches!(self.learning.phase(), LearningPhase::CapturingBaseline | LearningPhase::AwaitingControl { .. }) {
+        if self.onboarding.active
+            && matches!(self.learning.phase(), LearningPhase::CapturingBaseline | LearningPhase::AwaitingControl { .. })
+        {
             let outcome = self.learning.ingest_frame(report_id, payload);
             self.log_trace(format!("LEARN -> {outcome:?}"));
             if matches!(outcome, LearningFrameOutcome::ReleaseVerified { .. }) {
@@ -164,7 +193,7 @@ impl MacroPadState {
             return SyncMask::SURFACES;
         }
 
-        let Some(decoded) = self.drivers.get_mut(device_key).map(|d| d.decode_report(report_id, payload)) else {
+        let Some((decoded, bp)) = self.drivers.get_mut(device_key).map(|d| (d.decode_report(report_id, payload), d.blueprint())) else {
             return SyncMask::NONE;
         };
 
@@ -173,15 +202,30 @@ impl MacroPadState {
         }
 
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-        let mut mask = if decoded.events.is_empty() { SyncMask::NONE } else { SyncMask::SURFACES };
+        let global_enabled = self.config.enabled;
+        let hold_ms = self.config.hold_threshold_ms;
+        self.config.ensure_device_config(&bp);
+
         for norm_ev in &decoded.events {
-            self.log_trace(format!("EVENT {norm_ev:?}"));
-            for outcome in self.engine.handle_event(norm_ev, now_ms, &mut self.config) {
-                let m = self.dispatch_outcome(outcome, ctx).await;
-                mask.persist |= m.persist;
-                mask.lcd |= m.lcd;
-                mask.surfaces |= m.surfaces;
+            self.log_trace(format!("EVENT [{}] {norm_ev:?}", bp.id));
+        }
+
+        let outcomes = {
+            let dev_cfg = self.config.devices.get_mut(&bp.id).expect("ensured");
+            let engine = self.engines.entry(device_key.to_string()).or_default();
+            let mut all = Vec::new();
+            for norm_ev in &decoded.events {
+                all.extend(engine.handle_event(norm_ev, now_ms, global_enabled, hold_ms, dev_cfg));
             }
+            all
+        };
+
+        let mut mask = if decoded.events.is_empty() { SyncMask::NONE } else { SyncMask::SURFACES };
+        for outcome in outcomes {
+            let m = self.dispatch_outcome(outcome, ctx).await;
+            mask.persist |= m.persist;
+            mask.lcd |= m.lcd;
+            mask.surfaces |= m.surfaces;
         }
         mask
     }
@@ -207,15 +251,11 @@ impl MacroPadState {
                 }
                 SyncMask::CONFIG_AND_SURFACES
             }
-            EngineOutcome::ToggleCheatSheet => {
-                ctx.expand_dock_widget().await;
-                SyncMask::NONE
-            }
         }
     }
 
     async fn update_battery(&mut self, device_key: &str, percent: u8, is_charging: bool, ctx: &Context) {
-        if let Some(t) = &mut self.telemetry {
+        if let Some(t) = self.telemetry_by_key.get_mut(device_key) {
             t.battery_percent = Some(percent);
             t.is_charging = is_charging;
             if percent <= 15 && !is_charging && self.low_battery_alerted.insert(device_key.into()) {

@@ -8,11 +8,13 @@ use archipelago_sdk::sdui::{ButtonStyle, SDUINode, TextNode, TextStyle, Tone};
 pub struct OnboardingState {
     pub active: bool,
     pub step: u8,
+    pub device_id: Option<String>,
 }
 
 /// Builds the focused Calibration / Learn Mode section shown only when explicitly started for a device.
 pub fn build_onboarding_section(state: &SettingsRenderState<'_>) -> SDUINode {
-    let total_controls = state.active_device.controls.len().max(1);
+    let target_name = state.learning_device.map(|d| d.name.as_str()).unwrap_or("Macropad");
+    let total_controls = state.learning_device.map(|d| d.controls.len()).unwrap_or(1).max(1);
     let prompt_msg = match state.learning_phase {
         LearningPhase::CapturingBaseline => "Do not touch any buttons. Click Capture Baseline to record the idle packet.".into(),
         LearningPhase::AwaitingControl { prompt, control_id, .. } => format!("{prompt} ({control_id})"),
@@ -23,7 +25,7 @@ pub fn build_onboarding_section(state: &SettingsRenderState<'_>) -> SDUINode {
 
     let mut children = vec![progress(
         "learn_progress",
-        &format!("Calibrate · {}", state.active_device.name),
+        &format!("Calibrate · {target_name}"),
         state.learned_count as f64,
         total_controls as f64,
         prompt_msg,

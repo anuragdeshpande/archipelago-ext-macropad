@@ -1,5 +1,5 @@
 use crate::model::{
-    ActionKind, AppProfile, ControlBinding, DialModeDefinition, LayerDefinition, MacroPadConfig,
+    ActionKind, AppProfile, ControlBinding, DeviceConfig, DialModeDefinition, LayerDefinition,
     MediaCommand, NormalizedInputEvent,
 };
 use serde_json::{json, Value};
@@ -12,7 +12,6 @@ pub enum EngineOutcome {
     DispatchAction(ActionKind),
     LayerSwitched { layer_id: String, layer_name: String },
     DialModeSwitched { mode_id: String, mode_name: String },
-    ToggleCheatSheet,
 }
 
 #[derive(Debug, Clone)]
@@ -23,7 +22,7 @@ struct PendingPress {
     hold_action: ActionKind,
 }
 
-/// Deterministic mapping engine resolving normalized events into actions, layers,
+/// Per-device mapping engine resolving normalized events into actions, layers,
 /// dual-function tap/hold states, dial modes, and per-app profiles.
 #[derive(Debug, Default)]
 pub struct ActionEngine {
@@ -34,52 +33,64 @@ impl ActionEngine {
     pub fn new() -> Self { Self::default() }
     pub fn pending_count(&self) -> usize { self.pending_presses.len() }
 
-    /// Switches `config.active_profile_id` to match `app_identifier`, falling back to `"global"`.
-    pub fn set_frontmost_app(&mut self, app_identifier: Option<&str>, config: &mut MacroPadConfig) -> bool {
+    /// Switches `dev_cfg.active_profile_id` to match `app_identifier`, falling back to `"global"`.
+    pub fn set_frontmost_app(&mut self, app_identifier: Option<&str>, dev_cfg: &mut DeviceConfig) -> bool {
         let target_id = app_identifier
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .and_then(|app| {
-                config.profiles.iter()
+                dev_cfg.profiles.iter()
                     .find(|p| p.app_identifier.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(app)))
                     .map(|p| p.id.clone())
             })
             .unwrap_or_else(|| "global".into());
 
-        if config.active_profile_id == target_id || !config.profiles.iter().any(|p| p.id == target_id) {
+        if dev_cfg.active_profile_id == target_id || !dev_cfg.profiles.iter().any(|p| p.id == target_id) {
             return false;
         }
-        config.active_profile_id = target_id;
+        dev_cfg.active_profile_id = target_id;
         self.pending_presses.clear();
         true
     }
 
-    pub fn poll_holds(&mut self, now_ms: u64, config: &mut MacroPadConfig) -> Vec<EngineOutcome> {
-        if !config.enabled {
+    pub fn poll_holds(
+        &mut self,
+        now_ms: u64,
+        global_enabled: bool,
+        hold_threshold_ms: u64,
+        dev_cfg: &mut DeviceConfig,
+    ) -> Vec<EngineOutcome> {
+        if !global_enabled || !dev_cfg.enabled {
             self.pending_presses.clear();
             return Vec::new();
         }
-        let threshold = config.hold_threshold_ms;
         let due: Vec<_> = self.pending_presses.values_mut()
-            .filter(|p| !p.hold_fired && now_ms.saturating_sub(p.pressed_at_ms) >= threshold)
+            .filter(|p| !p.hold_fired && now_ms.saturating_sub(p.pressed_at_ms) >= hold_threshold_ms)
             .map(|p| { p.hold_fired = true; p.hold_action.clone() })
             .collect();
         let mut outcomes = Vec::new();
         for action in due {
-            self.execute_action(action, config, &mut outcomes);
+            self.execute_action(action, dev_cfg, &mut outcomes);
         }
         outcomes
     }
 
-    pub fn handle_event(&mut self, event: &NormalizedInputEvent, now_ms: u64, config: &mut MacroPadConfig) -> Vec<EngineOutcome> {
-        if !config.enabled {
+    pub fn handle_event(
+        &mut self,
+        event: &NormalizedInputEvent,
+        now_ms: u64,
+        global_enabled: bool,
+        hold_threshold_ms: u64,
+        dev_cfg: &mut DeviceConfig,
+    ) -> Vec<EngineOutcome> {
+        if !global_enabled || !dev_cfg.enabled {
             self.pending_presses.clear();
             return Vec::new();
         }
         let mut outcomes = Vec::new();
         match event {
             NormalizedInputEvent::ButtonDown { control_id } => {
-                if let Some(binding) = active_binding(config, control_id).cloned() {
+                if let Some(binding) = active_binding(dev_cfg, control_id).cloned() {
                     if let Some(hold_action) = binding.hold_action {
                         self.pending_presses.insert(control_id.clone(), PendingPress {
                             pressed_at_ms: now_ms,
@@ -88,50 +99,49 @@ impl ActionEngine {
                             hold_action,
                         });
                     } else {
-                        self.execute_action(binding.primary_action, config, &mut outcomes);
+                        self.execute_action(binding.primary_action, dev_cfg, &mut outcomes);
                     }
                 }
             }
             NormalizedInputEvent::ButtonUp { control_id } => {
                 if let Some(p) = self.pending_presses.remove(control_id) {
                     if !p.hold_fired {
-                        let action = if now_ms.saturating_sub(p.pressed_at_ms) >= config.hold_threshold_ms {
+                        let action = if now_ms.saturating_sub(p.pressed_at_ms) >= hold_threshold_ms {
                             p.hold_action
                         } else {
                             p.primary_action
                         };
-                        self.execute_action(action, config, &mut outcomes);
+                        self.execute_action(action, dev_cfg, &mut outcomes);
                     }
                 }
             }
             NormalizedInputEvent::EncoderTick { delta, .. } | NormalizedInputEvent::TouchSlide { delta, .. } => {
-                if let (true, Some(mode)) = (*delta != 0, active_dial_mode(config).cloned()) {
+                if let (true, Some(mode)) = (*delta != 0, active_dial_mode(dev_cfg).cloned()) {
                     let action = if *delta > 0 { mode.clockwise_action } else { mode.counter_clockwise_action };
                     for _ in 0..(*delta).unsigned_abs().min(MAX_ENCODER_STEPS_PER_PACKET as u16) {
-                        self.execute_action(action.clone(), config, &mut outcomes);
+                        self.execute_action(action.clone(), dev_cfg, &mut outcomes);
                     }
                 }
             }
             NormalizedInputEvent::TouchTap { control_id } => {
-                if let Some(binding) = active_binding(config, control_id).cloned() {
-                    self.execute_action(binding.primary_action, config, &mut outcomes);
+                if let Some(binding) = active_binding(dev_cfg, control_id).cloned() {
+                    self.execute_action(binding.primary_action, dev_cfg, &mut outcomes);
                 }
             }
         }
         outcomes
     }
 
-    fn execute_action(&self, action: ActionKind, config: &mut MacroPadConfig, outcomes: &mut Vec<EngineOutcome>) {
+    fn execute_action(&self, action: ActionKind, dev_cfg: &mut DeviceConfig, outcomes: &mut Vec<EngineOutcome>) {
         match action {
-            ActionKind::Disabled => {}
-            ActionKind::ToggleCheatSheet => outcomes.push(EngineOutcome::ToggleCheatSheet),
+            ActionKind::Disabled | ActionKind::ToggleCheatSheet => {}
             ActionKind::SwitchLayer { target_layer_id } => {
-                if let Some((layer_id, layer_name)) = switch_layer(config, target_layer_id.as_deref()) {
+                if let Some((layer_id, layer_name)) = switch_layer(dev_cfg, target_layer_id.as_deref()) {
                     outcomes.push(EngineOutcome::LayerSwitched { layer_id, layer_name });
                 }
             }
             ActionKind::SwitchDialMode { target_mode_id } => {
-                if let Some((mode_id, mode_name)) = switch_dial_mode(config, target_mode_id.as_deref()) {
+                if let Some((mode_id, mode_name)) = switch_dial_mode(dev_cfg, target_mode_id.as_deref()) {
                     outcomes.push(EngineOutcome::DialModeSwitched { mode_id, mode_name });
                 }
             }
@@ -140,31 +150,31 @@ impl ActionEngine {
     }
 }
 
-pub fn active_profile(config: &MacroPadConfig) -> Option<&AppProfile> {
-    config.profiles.iter().find(|p| p.id == config.active_profile_id).or_else(|| config.profiles.first())
+pub fn active_profile(dev_cfg: &DeviceConfig) -> Option<&AppProfile> {
+    dev_cfg.profiles.iter().find(|p| p.id == dev_cfg.active_profile_id).or_else(|| dev_cfg.profiles.first())
 }
 
-pub fn active_profile_mut(config: &mut MacroPadConfig) -> Option<&mut AppProfile> {
-    let idx = config.profiles.iter().position(|p| p.id == config.active_profile_id).unwrap_or(0);
-    config.profiles.get_mut(idx)
+pub fn active_profile_mut(dev_cfg: &mut DeviceConfig) -> Option<&mut AppProfile> {
+    let idx = dev_cfg.profiles.iter().position(|p| p.id == dev_cfg.active_profile_id).unwrap_or(0);
+    dev_cfg.profiles.get_mut(idx)
 }
 
-pub fn active_layer(config: &MacroPadConfig) -> Option<&LayerDefinition> {
-    let p = active_profile(config)?;
+pub fn active_layer(dev_cfg: &DeviceConfig) -> Option<&LayerDefinition> {
+    let p = active_profile(dev_cfg)?;
     p.layers.iter().find(|l| l.id == p.active_layer_id).or_else(|| p.layers.first())
 }
 
-fn active_binding<'a>(config: &'a MacroPadConfig, control_id: &str) -> Option<&'a ControlBinding> {
-    active_layer(config)?.bindings.iter().find(|b| b.control_id == control_id)
+fn active_binding<'a>(dev_cfg: &'a DeviceConfig, control_id: &str) -> Option<&'a ControlBinding> {
+    active_layer(dev_cfg)?.bindings.iter().find(|b| b.control_id == control_id)
 }
 
-fn active_dial_mode(config: &MacroPadConfig) -> Option<&DialModeDefinition> {
-    let p = active_profile(config)?;
+fn active_dial_mode(dev_cfg: &DeviceConfig) -> Option<&DialModeDefinition> {
+    let p = active_profile(dev_cfg)?;
     p.dial_modes.iter().find(|d| d.id == p.active_dial_mode_id).or_else(|| p.dial_modes.first())
 }
 
-pub fn switch_layer(config: &mut MacroPadConfig, target_layer_id: Option<&str>) -> Option<(String, String)> {
-    let profile = active_profile_mut(config)?;
+pub fn switch_layer(dev_cfg: &mut DeviceConfig, target_layer_id: Option<&str>) -> Option<(String, String)> {
+    let profile = active_profile_mut(dev_cfg)?;
     let enabled: Vec<usize> = profile.layers.iter().enumerate().filter(|(_, l)| l.enabled).map(|(i, _)| i).collect();
     if enabled.is_empty() { return None; }
     let next_idx = if let Some(tid) = target_layer_id {
@@ -177,8 +187,8 @@ pub fn switch_layer(config: &mut MacroPadConfig, target_layer_id: Option<&str>) 
     Some((profile.layers[next_idx].id.clone(), profile.layers[next_idx].name.clone()))
 }
 
-pub fn switch_dial_mode(config: &mut MacroPadConfig, target_mode_id: Option<&str>) -> Option<(String, String)> {
-    let profile = active_profile_mut(config)?;
+pub fn switch_dial_mode(dev_cfg: &mut DeviceConfig, target_mode_id: Option<&str>) -> Option<(String, String)> {
+    let profile = active_profile_mut(dev_cfg)?;
     if profile.dial_modes.is_empty() { return None; }
     let next_idx = if let Some(tid) = target_mode_id {
         profile.dial_modes.iter().position(|d| d.id == tid)?

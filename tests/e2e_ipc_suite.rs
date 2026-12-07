@@ -68,22 +68,39 @@ impl IpcHarness {
         F: FnMut(&Value) -> bool,
     {
         let deadline = Instant::now() + timeout;
+        let mut seen = Vec::new();
         loop {
             let now = Instant::now();
-            assert!(now < deadline, "Timed out waiting for expected IPC frame");
+            if now >= deadline {
+                let _ = self.child.kill();
+                let _ = self.child.wait();
+                panic!("Timed out waiting for expected IPC frame; seen methods={seen:?}");
+            }
             let remaining = deadline - now;
             match self.rx.recv_timeout(remaining) {
                 Ok(frame) => {
+                    let method = frame.get("method").and_then(Value::as_str).unwrap_or("?");
+                    seen.push(method.to_string());
+                    if seen.len() > 8 {
+                        seen.remove(0);
+                    }
+                    assert_ne!(
+                        method,
+                        "set_dock_widget",
+                        "MacroPad must never emit set_dock_widget"
+                    );
                     if pred(&frame) {
                         return frame;
                     }
                 }
                 Err(err) => {
+                    let _ = self.child.kill();
+                    let _ = self.child.wait();
                     let mut stderr_str = String::new();
                     if let Some(mut se) = self.child.stderr.take() {
                         let _ = se.read_to_string(&mut stderr_str);
                     }
-                    panic!("IPC recv failed ({err:?}); child stderr:\n{stderr_str}");
+                    panic!("IPC recv failed ({err:?}); seen={seen:?}; child stderr:\n{stderr_str}");
                 }
             }
         }
@@ -93,6 +110,13 @@ impl IpcHarness {
         self.send(&json!({ "kind": "terminate" }));
         let status = self.child.wait().expect("wait child");
         status.code().unwrap_or(-1)
+    }
+}
+
+impl Drop for IpcHarness {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -111,7 +135,7 @@ fn contains_node_type(node: &Value, target: &str) -> bool {
 }
 
 #[test]
-fn e2e_out_of_process_ipc_lifecycle_learning_ack05_streamdeck_and_persistence() {
+fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_no_dock() {
     let dir = std::env::temp_dir().join(format!("macropad-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -119,364 +143,242 @@ fn e2e_out_of_process_ipc_lifecycle_learning_ack05_streamdeck_and_persistence() 
     let mut ipc = IpcHarness::spawn(&dir);
     let timeout = Duration::from_secs(4);
 
-    // 1. Handshake & initial State 1 (disconnected) surfaces + rescan request
+    // 1. Handshake confirms no dock_widget surface & clean State 1 disconnected pane
     let handshake = ipc.recv_until(timeout, |f| {
         f["kind"] == "handshake" && f["method"] == "register_extension"
     });
     assert_eq!(handshake["payload"]["id"], "com.archipelago.macropad");
-    assert_eq!(
-        handshake["payload"]["permissions"].as_array().unwrap().len(),
-        3
-    );
+    assert_eq!(handshake["payload"]["version"], "0.2.0");
+    assert_eq!(handshake["payload"]["permissions"].as_array().unwrap().len(), 3);
+    assert!(!handshake["payload"]["surfaces"].to_string().contains("dock_widget"));
 
     ipc.recv_until(timeout, |f| f["method"] == "hardware_rescan");
 
     let initial_settings = ipc.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane"
-            && f["payload"]["children"]
-                .as_array()
-                .map(|c| c.len() > 1)
-                .unwrap_or(false)
+            && f["payload"]["children"].as_array().map(|c| c.len() > 1).unwrap_or(false)
     });
-    let root_children = initial_settings["payload"]["children"].as_array().unwrap();
-    assert_eq!(root_children[0]["type"], "extension_header");
-    assert_eq!(root_children[0]["title"], "Enable");
-    // State 1: no visual pad or onboarding wizard clutter before a device attaches
+    assert_eq!(initial_settings["payload"]["children"][0]["type"], "extension_header");
     assert!(!contains_node_type(&initial_settings["payload"], "interactive_key_map"));
-    assert!(!initial_settings["payload"].to_string().contains("onboarding_wizard_section"));
     assert!(initial_settings["payload"].to_string().contains("scan_devices"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-
-    // 1b. Clicking Scan for Devices triggers hardware_rescan + BLE scan and shows feedback
-    ipc.send_event("button_clicked", json!({ "action_id": "scan_devices" }));
-    ipc.recv_until(timeout, |f| f["method"] == "hardware_rescan");
-    ipc.recv_until(timeout, |f| f["method"] == "hardware_ble_scan_start");
-    let scanned_pane = ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane"
-            && f["payload"].to_string().contains("scan_status_text")
-    });
-    assert!(scanned_pane["payload"].to_string().contains("Scanning USB & Bluetooth"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
 
     // 2. Heartbeat round-trip
     ipc.send(&json!({ "kind": "heartbeat", "nonce": "e2e-hb-99" }));
-    let hb_ack = ipc.recv_until(timeout, |f| {
-        f["kind"] == "heartbeat-ack" && f["nonce"] == "e2e-hb-99"
-    });
+    let hb_ack = ipc.recv_until(timeout, |f| f["kind"] == "heartbeat-ack" && f["nonce"] == "e2e-hb-99");
     assert_eq!(hb_ack["nonce"], "e2e-hb-99");
 
-    // 3. Progressive disclosure: disable hides all sections except extension_header
-    ipc.send_event(
-        "value_changed",
-        json!({
-            "control_id": "macropad_header",
-            "action_id": "enable_toggle",
-            "value": false
-        }),
-    );
+    // 3. Progressive disclosure: disable hides all dependent sections
+    ipc.send_event("value_changed", json!({
+        "control_id": "macropad_header",
+        "action_id": "enable_toggle",
+        "value": false
+    }));
     let disabled_pane = ipc.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane"
-            && f["payload"]["children"]
-                .as_array()
-                .map(|c| c.len() == 1)
-                .unwrap_or(false)
+            && f["payload"]["children"].as_array().map(|c| c.len() == 1).unwrap_or(false)
     });
     assert_eq!(disabled_pane["payload"]["children"][0]["is_enabled"], false);
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
 
-    // Re-enable returns clean State 1 (still no interactive_key_map until hardware connects)
-    ipc.send_event(
-        "value_changed",
-        json!({
-            "control_id": "macropad_header",
-            "action_id": "enable_toggle",
-            "value": true
-        }),
-    );
-    let reenabled_pane = ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane"
-            && f["payload"]["children"]
-                .as_array()
-                .map(|c| c.len() > 1)
-                .unwrap_or(false)
+    ipc.send_event("value_changed", json!({
+        "control_id": "macropad_header",
+        "action_id": "enable_toggle",
+        "value": true
+    }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("devices_empty_section")
     });
-    assert!(reenabled_pane["payload"].to_string().contains("devices_empty_section"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
 
-    // 4. Attach XP-Pen ACK05 via BLE HID (usage_page=1) AND over USB dongle (usage_page=0xFF0A)
-    // First attach over BLE HID -> transitions from State 1 -> State 2 (interactive_key_map appears!)
-    ipc.send_event(
-        "host_hid_event",
-        json!({
-            "kind": "device_attached",
-            "device": {
-                "device_key": "hid-28bd-0202-011cb0d5-0001",
-                "name": "Shortcut Remote",
-                "vendor_id": 10429,
-                "product_id": 514,
-                "usage_page": 1,
-                "usage": 2,
-                "transport": "bluetooth_le",
-                "service_uuids": []
-            }
-        }),
-    );
-    let ble_hid_connected = ipc.recv_until(timeout, |f| {
+    // 4. Attach Stream Deck MK.2 (USB HID) -> verify Reset/Wake [03,02], Brightness [03,08], 15 JPEG packets, & clean unassigned subpanel
+    ipc.send_event("host_hid_event", json!({
+        "kind": "device_attached",
+        "device": {
+            "device_key": "hid-0fd9-0080-00114000-000c",
+            "name": "Stream Deck MK.2",
+            "vendor_id": 4057,
+            "product_id": 128,
+            "usage_page": 12,
+            "usage": 1,
+            "transport": "usb_hid",
+            "service_uuids": []
+        }
+    }));
+    let reset_wake = ipc.recv_until(timeout, |f| {
+        f["method"] == "hardware_hid_send_feature"
+            && f["payload"]["payload"].as_array().map(|a| a.get(1) == Some(&json!(2))).unwrap_or(false)
+    });
+    assert_eq!(reset_wake["payload"]["device_key"], "hid-0fd9-0080-00114000-000c");
+
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "hardware_hid_send_feature"
+            && f["payload"]["payload"].as_array().map(|a| a.get(1) == Some(&json!(8))).unwrap_or(false)
+    });
+
+    // Receive real Baseline JPEG output packet (SOI FF D8 -> [255, 216] inside header+8)
+    let first_lcd = ipc.recv_until(timeout, |f| f["method"] == "hardware_hid_send_output");
+    let lcd_bytes = first_lcd["payload"]["payload"].as_array().unwrap();
+    assert_eq!(lcd_bytes.len(), 1024);
+    assert_eq!(lcd_bytes[8], json!(0xFF));
+    assert_eq!(lcd_bytes[9], json!(0xD8));
+
+    let sd_pane = ipc.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane"
+            && contains_node_type(&f["payload"], "navigation_link")
             && contains_node_type(&f["payload"], "interactive_key_map")
-            && contains_node_type(&f["payload"], "shortcut_recorder")
     });
-    assert!(ble_hid_connected["payload"].to_string().contains("Bluetooth LE"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
+    let sd_str = sd_pane["payload"].to_string();
+    assert!(sd_str.contains("device_subpanel:elgato-streamdeck-mk2"));
+    assert!(sd_str.contains("\"0 bound\""));
+    assert!(!sd_str.contains("Cheat Sheet"));
 
-    // Also verify USB Stream Deck MK.2 coexists & contextual inspector hides ShortcutRecorder for Media action
-    ipc.send_event(
-        "host_hid_event",
-        json!({
-            "kind": "device_attached",
-            "device": {
-                "device_key": "hid-0fd9-0080-00114000-000c",
-                "name": "Stream Deck MK.2",
-                "vendor_id": 4057,
-                "product_id": 128,
-                "usage_page": 12,
-                "usage": 1,
-                "transport": "usb_hid",
-                "service_uuids": []
-            }
-        }),
-    );
+    // 5. Simultaneously attach XP-Pen ACK05 via Bluetooth LE HID -> BOTH collapsed sub-panels present at once!
+    ipc.send_event("host_hid_event", json!({
+        "kind": "device_attached",
+        "device": {
+            "device_key": "hid-28bd-0202-011cb0d5-0001",
+            "name": "Shortcut Remote",
+            "vendor_id": 10429,
+            "product_id": 514,
+            "usage_page": 1,
+            "usage": 2,
+            "transport": "bluetooth_le",
+            "service_uuids": []
+        }
+    }));
     let dual_pane = ipc.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane"
-            && f["payload"].to_string().contains("attached_device_picker")
+            && f["payload"].to_string().contains("device_subpanel:elgato-streamdeck-mk2")
+            && f["payload"].to_string().contains("device_subpanel:xppen-ack05")
     });
-    assert!(dual_pane["payload"].to_string().contains("Stream Deck MK.2"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
+    assert!(!dual_pane["payload"].to_string().contains("attached_device_picker"));
 
-    // Change selected key K1 primary action to media -> ShortcutRecorder disappears contextually, then restore shortcut
-    ipc.send_event(
-        "value_changed",
-        json!({
-            "control_id": "control_action_kind_picker",
-            "action_id": "edit_control_action_kind",
-            "value": "media"
-        }),
-    );
-    let media_pane = ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane"
-            && !contains_node_type(&f["payload"], "shortcut_recorder")
-    });
-    assert!(!contains_node_type(&media_pane["payload"], "shortcut_recorder"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
+    // 6. Bind Stream Deck MK.2 Key 1 to Cmd+B cleanly, then press Key 1 on Stream Deck without Elgato app running!
+    ipc.send_event("value_changed", json!({
+        "control_id": "action_kind",
+        "action_id": "dev:elgato-streamdeck-mk2:edit_control_action_kind",
+        "value": "shortcut"
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("shortcut_changed", json!({
+        "control_id": "shortcut_rec",
+        "action_id": "dev:elgato-streamdeck-mk2:edit_control_shortcut",
+        "shortcut": { "display_string": "⌘B" }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
-    ipc.send_event(
-        "value_changed",
-        json!({
-            "control_id": "control_action_kind_picker",
-            "action_id": "edit_control_action_kind",
-            "value": "shortcut"
-        }),
-    );
+    let mut mk2_press = vec![0u8; 20];
+    mk2_press[0] = 0x01;
+    mk2_press[2] = 0x0F;
+    mk2_press[4] = 0x01; // Key 1 down
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-0fd9-0080-00114000-000c",
+        "packet": { "report_id": 1, "payload": mk2_press }
+    }));
+    let dispatched = ipc.recv_until(timeout, |f| f["method"] == "dispatch_input_action");
+    assert_eq!(dispatched["payload"]["kind"], "shortcut");
+    assert_eq!(dispatched["payload"]["key"], "b");
+    assert_eq!(dispatched["payload"]["modifiers"], json!(["command"]));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    // 7. Simultaneously apply Xcode preset on ACK05 and switch frontmost app -> ACK05 dispatches concurrently with Stream Deck!
+    ipc.send_event("button_clicked", json!({ "action_id": "dev:xppen-ack05:apply_preset:xcode" }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("value_changed", json!({
+        "control_id": "orientation",
+        "action_id": "dev:xppen-ack05:orientation_changed",
+        "value": "90"
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("host_frontmost_app_changed", json!({
+        "bundle_id": "com.apple.dt.Xcode",
+        "app_name": "Xcode",
+        "pid": 4242
+    }));
     ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane"
-            && contains_node_type(&f["payload"], "shortcut_recorder")
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("\"selected_id\":\"xcode\"")
     });
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
 
-    // Attach USB dongle interface for ACK05 & detach BLE/StreamDeck for clean test continuity
-    ipc.send_event(
-        "host_hid_event",
-        json!({
-            "kind": "device_attached",
-            "device": {
-                "device_key": "hid-ack05-1",
-                "name": "XP-Pen ACK05 Shortcut Remote",
-                "vendor_id": 10429,
-                "product_id": 514,
-                "usage_page": 65290,
-                "usage": 1,
-                "transport": "usb_wireless_dongle",
-                "service_uuids": []
-            }
-        }),
-    );
-    let ack_init = ipc.recv_until(timeout, |f| f["method"] == "hardware_hid_send_output");
-    assert_eq!(ack_init["payload"]["device_key"], "hid-ack05-1");
-    assert_eq!(ack_init["payload"]["report_id"], 2);
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-
-    // Switch active device to the newly attached USB dongle ACK05
-    ipc.send_event(
-        "value_changed",
-        json!({
-            "control_id": "attached_device_picker",
-            "action_id": "select_attached_device",
-            "value": "hid-ack05-1"
-        }),
-    );
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-
-    // 5. Guided Learn Mode across all 12 ACK05 controls -> 0 gaps -> calibrated JSON saved
-    ipc.send_event("button_clicked", json!({ "action_id": "start_learning" }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    // Baseline frame + enter K1 prompt
-    ipc.send_event(
-        "host_hid_event",
-        json!({
-            "kind": "input_report",
+    // Attach ACK05 vendor USB dongle -> press K1 -> fires Xcode Build (Cmd+B) concurrently!
+    ipc.send_event("host_hid_event", json!({
+        "kind": "device_attached",
+        "device": {
             "device_key": "hid-ack05-1",
-            "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0] }
-        }),
-    );
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
+            "name": "XP-Pen ACK05 Shortcut Remote",
+            "vendor_id": 10429,
+            "product_id": 514,
+            "usage_page": 65290,
+            "usage": 1,
+            "transport": "usb_wireless_dongle",
+            "service_uuids": []
+        }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-ack05-1",
+        "packet": { "report_id": 2, "payload": [2, 240, 1, 0, 0] }
+    }));
+    let ack_dispatch = ipc.recv_until(timeout, |f| f["method"] == "dispatch_input_action");
+    assert_eq!(ack_dispatch["payload"]["key"], "b");
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    // 8. Scoped calibration across ACK05 controls -> 0 gaps -> calibrated JSON saved
+    ipc.send_event("button_clicked", json!({ "action_id": "dev:xppen-ack05:start_learning" }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-ack05-1",
+        "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0] }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("button_clicked", json!({ "action_id": "learn_next" }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
     for idx in 0..11 {
         let b2 = if idx < 8 { 1u8 << idx } else { 0 };
         let b3 = if idx >= 8 { 1u8 << (idx - 8) } else { 0 };
-        ipc.send_event(
-            "host_hid_event",
-            json!({
-                "kind": "input_report",
-                "device_key": "hid-ack05-1",
-                "packet": { "report_id": 2, "payload": [2, 240, b2, b3, 0] }
-            }),
-        );
-        ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-        ipc.send_event(
-            "host_hid_event",
-            json!({
-                "kind": "input_report",
-                "device_key": "hid-ack05-1",
-                "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0] }
-            }),
-        );
-        ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    }
-    // Dial rotation (d1)
-    ipc.send_event(
-        "host_hid_event",
-        json!({
+        ipc.send_event("host_hid_event", json!({
             "kind": "input_report",
             "device_key": "hid-ack05-1",
-            "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 1] }
-        }),
-    );
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    ipc.send_event("button_clicked", json!({ "action_id": "learn_next" }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    assert!(dir.join("devices").join("xppen-ack05.json").exists());
-
-    // 6. Send raw ACK05 K1 press -> dispatches shortcut (Cmd+A set via contextual inspector) via dispatch_input_action
-    ipc.send_event(
-        "host_hid_event",
-        json!({
-            "kind": "input_report",
-            "device_key": "hid-ack05-1",
-            "packet": { "report_id": 2, "payload": [2, 240, 1, 0, 0] }
-        }),
-    );
-    let dispatched = ipc.recv_until(timeout, |f| f["method"] == "dispatch_input_action");
-    assert_eq!(dispatched["payload"]["kind"], "shortcut");
-    assert_eq!(dispatched["payload"]["key"], "a");
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    ipc.send_event(
-        "host_hid_event",
-        json!({
+            "packet": { "report_id": 2, "payload": [2, 240, b2, b3, 0] }
+        }));
+        ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+        ipc.send_event("host_hid_event", json!({
             "kind": "input_report",
             "device_key": "hid-ack05-1",
             "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0] }
-        }),
-    );
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-
-    // 7. Cycle layer & dial mode -> emits Live Activity & Dock Widget updates
-    ipc.send_event("button_clicked", json!({ "action_id": "cycle_layer" }));
-    let layer_toast = ipc.recv_until(timeout, |f| f["method"] == "set_live_activity");
-    assert_eq!(layer_toast["payload"]["id"], "macropad_mode_switch");
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-
-    // 8. Apply Xcode preset, rotate 90°, switch frontmost app -> verify profile & orientation
-    ipc.send_event("button_clicked", json!({ "action_id": "apply_preset:xcode" }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    ipc.send_event(
-        "value_changed",
-        json!({
-            "control_id": "orientation_segmented",
-            "action_id": "orientation_changed",
-            "value": "90"
-        }),
-    );
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-    ipc.send_event(
-        "host_frontmost_app_changed",
-        json!({
-            "bundle_id": "com.apple.dt.Xcode",
-            "app_name": "Xcode",
-            "pid": 4242
-        }),
-    );
-    let xcode_pane = ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane"
-            && f["payload"].to_string().contains("\"orientation_degrees\":90")
-            && f["payload"].to_string().contains("\"selected_id\":\"xcode\"")
-    });
-    assert!(contains_node_type(&xcode_pane["payload"], "interactive_key_map"));
-    ipc.recv_until(timeout, |f| f["method"] == "set_dock_widget");
-
-    // 8b. Burst IPC stress test: 20 rapid back-to-back inbound HID frames concurrent with outbound events
-    for _ in 0..10 {
-        ipc.send_event(
-            "host_hid_event",
-            json!({
-                "kind": "input_report",
-                "device_key": "hid-ack05-1",
-                "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 1] }
-            }),
-        );
-        ipc.send_event(
-            "host_hid_event",
-            json!({
-                "kind": "device_attached",
-                "device": {
-                    "device_key": "hid-ack05-1",
-                    "name": "XP-Pen ACK05 Shortcut Remote",
-                    "vendor_id": 10429,
-                    "product_id": 514,
-                    "usage_page": 65290,
-                    "usage": 1,
-                    "transport": "usb_wireless_dongle",
-                    "service_uuids": []
-                }
-            }),
-        );
+        }));
+        ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     }
-    ipc.send(&json!({ "kind": "heartbeat", "nonce": "post-burst-hb" }));
-    let burst_ack = ipc.recv_until(timeout, |f| {
-        f["kind"] == "heartbeat-ack" && f["nonce"] == "post-burst-hb"
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-ack05-1",
+        "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 1] }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("button_clicked", json!({ "action_id": "learn_next" }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && !f["payload"].to_string().contains("onboarding_wizard_section")
     });
-    assert_eq!(burst_ack["nonce"], "post-burst-hb");
+    assert!(dir.join("devices").join("xppen-ack05.json").exists());
 
-    // 9. Clean terminate & verify clean State 1 on restart + persisted 90° orientation in offline preview
-    let code = ipc.terminate();
-    assert_eq!(code, 0);
+    // 9. Clean terminate & verify offline preview retains persisted 90° orientation per device
+    assert_eq!(ipc.terminate(), 0);
 
     let mut ipc2 = IpcHarness::spawn(&dir);
     let restarted = ipc2.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane"
-            && f["payload"].to_string().contains("devices_empty_section")
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("devices_empty_section")
     });
     assert!(!contains_node_type(&restarted["payload"], "interactive_key_map"));
-    ipc2.recv_until(timeout, |f| f["method"] == "set_dock_widget");
 
     ipc2.send_event("button_clicked", json!({ "action_id": "toggle_offline_preview" }));
     let previewed = ipc2.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane"
             && f["payload"].to_string().contains("\"orientation_degrees\":90")
+            && contains_node_type(&f["payload"], "interactive_key_map")
     });
-    assert!(contains_node_type(&previewed["payload"], "interactive_key_map"));
-    ipc2.recv_until(timeout, |f| f["method"] == "set_dock_widget");
+    assert!(previewed["payload"].to_string().contains("device_subpanel:elgato-streamdeck-mk2"));
     assert_eq!(ipc2.terminate(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);

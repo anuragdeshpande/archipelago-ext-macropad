@@ -13,7 +13,7 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
     let mut reader = stdin();
     let mut writer = stdout();
 
-    let (tx, mut rx) = mpsc::channel::<HostCommand>(256);
+    let (tx, mut rx) = mpsc::channel::<HostCommand>(2048);
     let mut ctx = Context::new(tx);
 
     let manifest = extension.manifest();

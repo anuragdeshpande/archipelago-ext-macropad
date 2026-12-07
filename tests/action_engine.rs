@@ -1,48 +1,82 @@
+use archipelago_macropad::devices::{ack05_blueprint, streamdeck_mk2_blueprint};
 use archipelago_macropad::engine::{ActionEngine, EngineOutcome};
 use archipelago_macropad::model::{
-    preset_profile, ActionKind, MacroPadConfig, MediaCommand, NormalizedInputEvent,
+    preset_profile_for_device, ActionKind, ControlBinding, DeviceConfig, MacroPadConfig,
+    MediaCommand, NormalizedInputEvent,
 };
 use archipelago_macropad::storage::ConfigStore;
+
+#[test]
+fn new_device_configs_start_clean_with_zero_demo_shortcuts() {
+    let mk2_cfg = DeviceConfig::clean_for_device(&streamdeck_mk2_blueprint());
+    assert!(mk2_cfg.enabled);
+    assert_eq!(mk2_cfg.profiles.len(), 1);
+    assert!(mk2_cfg.profiles[0].dial_modes.is_empty());
+    assert!(mk2_cfg.profiles[0].layers.iter().all(|l| l.bindings.is_empty()));
+
+    let ack_cfg = DeviceConfig::clean_for_device(&ack05_blueprint());
+    assert!(!ack_cfg.profiles[0].dial_modes.is_empty());
+    assert!(ack_cfg.profiles[0].layers.iter().all(|l| l.bindings.is_empty()));
+}
 
 #[test]
 fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
     let mut cfg = MacroPadConfig::default();
     cfg.hold_threshold_ms = 350;
+    let mut dev_cfg = DeviceConfig::clean_for_device(&ack05_blueprint());
+    dev_cfg.profiles[0].layers[0].bindings = vec![
+        ControlBinding {
+            control_id: "k1".into(),
+            custom_label: Some("Undo".into()),
+            primary_action: ActionKind::Shortcut {
+                key: "z".into(),
+                modifiers: vec!["command".into()],
+            },
+            hold_action: None,
+        },
+        ControlBinding {
+            control_id: "k6".into(),
+            custom_label: Some("Play/Mute".into()),
+            primary_action: ActionKind::MediaControl { command: MediaCommand::PlayPause },
+            hold_action: Some(ActionKind::MediaControl { command: MediaCommand::Mute }),
+        },
+    ];
+
     let mut engine = ActionEngine::new();
 
     // K1 has no hold_action -> fires immediately on ButtonDown
     let k1_down = engine.handle_event(
-        &NormalizedInputEvent::ButtonDown {
-            control_id: "k1".to_string(),
-        },
+        &NormalizedInputEvent::ButtonDown { control_id: "k1".into() },
         1000,
-        &mut cfg,
+        cfg.enabled,
+        cfg.hold_threshold_ms,
+        &mut dev_cfg,
     );
     assert_eq!(
         k1_down,
         vec![EngineOutcome::DispatchAction(ActionKind::Shortcut {
-            key: "z".to_string(),
-            modifiers: vec!["command".to_string()],
+            key: "z".into(),
+            modifiers: vec!["command".into()],
         })]
     );
 
     // K6 has primary=PlayPause, hold=Mute -> waits on ButtonDown
     let k6_down = engine.handle_event(
-        &NormalizedInputEvent::ButtonDown {
-            control_id: "k6".to_string(),
-        },
+        &NormalizedInputEvent::ButtonDown { control_id: "k6".into() },
         2000,
-        &mut cfg,
+        cfg.enabled,
+        cfg.hold_threshold_ms,
+        &mut dev_cfg,
     );
     assert!(k6_down.is_empty());
 
     // Released early (120ms < 350ms) -> fires PlayPause
     let k6_tap = engine.handle_event(
-        &NormalizedInputEvent::ButtonUp {
-            control_id: "k6".to_string(),
-        },
+        &NormalizedInputEvent::ButtonUp { control_id: "k6".into() },
         2120,
-        &mut cfg,
+        cfg.enabled,
+        cfg.hold_threshold_ms,
+        &mut dev_cfg,
     );
     assert_eq!(
         k6_tap,
@@ -51,15 +85,15 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
         })]
     );
 
-    // Held past threshold (2500 + 400 >= 350) -> poll_holds fires Mute once; subsequent ButtonUp is a no-op
+    // Held past threshold (3000 + 400 >= 350) -> poll_holds fires Mute once; subsequent ButtonUp is a no-op
     engine.handle_event(
-        &NormalizedInputEvent::ButtonDown {
-            control_id: "k6".to_string(),
-        },
+        &NormalizedInputEvent::ButtonDown { control_id: "k6".into() },
         3000,
-        &mut cfg,
+        cfg.enabled,
+        cfg.hold_threshold_ms,
+        &mut dev_cfg,
     );
-    let polled = engine.poll_holds(3400, &mut cfg);
+    let polled = engine.poll_holds(3400, cfg.enabled, cfg.hold_threshold_ms, &mut dev_cfg);
     assert_eq!(
         polled,
         vec![EngineOutcome::DispatchAction(ActionKind::MediaControl {
@@ -67,28 +101,52 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
         })]
     );
     let late_up = engine.handle_event(
-        &NormalizedInputEvent::ButtonUp {
-            control_id: "k6".to_string(),
-        },
+        &NormalizedInputEvent::ButtonUp { control_id: "k6".into() },
         3450,
-        &mut cfg,
+        cfg.enabled,
+        cfg.hold_threshold_ms,
+        &mut dev_cfg,
     );
     assert!(late_up.is_empty());
 }
 
 #[test]
-fn layer_dial_cycling_and_per_app_profile_switching() {
-    let mut cfg = MacroPadConfig::default();
-    cfg.profiles.push(preset_profile("xcode").unwrap());
+fn layer_dial_cycling_and_per_app_profile_switching_per_device() {
+    let bp = ack05_blueprint();
+    let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
+    dev_cfg.profiles[0].layers[0].bindings = vec![
+        ControlBinding {
+            control_id: "k10".into(),
+            custom_label: Some("Next Bank".into()),
+            primary_action: ActionKind::SwitchLayer { target_layer_id: None },
+            hold_action: None,
+        },
+        ControlBinding {
+            control_id: "k11".into(),
+            custom_label: Some("Dial Mode".into()),
+            primary_action: ActionKind::SwitchDialMode { target_mode_id: None },
+            hold_action: None,
+        },
+    ];
+    dev_cfg.profiles[0].layers[1].bindings = vec![
+        ControlBinding {
+            control_id: "k11".into(),
+            custom_label: Some("Dial Mode".into()),
+            primary_action: ActionKind::SwitchDialMode { target_mode_id: None },
+            hold_action: None,
+        },
+    ];
+    dev_cfg.profiles.push(preset_profile_for_device("xcode", &bp).unwrap());
+
     let mut engine = ActionEngine::new();
 
     // K10 switches layer G1 -> G2
     let switched_layer = engine.handle_event(
-        &NormalizedInputEvent::ButtonDown {
-            control_id: "k10".to_string(),
-        },
+        &NormalizedInputEvent::ButtonDown { control_id: "k10".into() },
         100,
-        &mut cfg,
+        true,
+        350,
+        &mut dev_cfg,
     );
     assert!(matches!(
         &switched_layer[0],
@@ -97,11 +155,11 @@ fn layer_dial_cycling_and_per_app_profile_switching() {
 
     // K11 cycles dial mode W1 -> W2
     let switched_dial = engine.handle_event(
-        &NormalizedInputEvent::ButtonDown {
-            control_id: "k11".to_string(),
-        },
+        &NormalizedInputEvent::ButtonDown { control_id: "k11".into() },
         150,
-        &mut cfg,
+        true,
+        350,
+        &mut dev_cfg,
     );
     assert!(matches!(
         &switched_dial[0],
@@ -109,48 +167,56 @@ fn layer_dial_cycling_and_per_app_profile_switching() {
     ));
 
     // Frontmost app switch to Xcode activates xcode profile
-    assert!(engine.set_frontmost_app(Some("com.apple.dt.Xcode"), &mut cfg));
-    assert_eq!(cfg.active_profile_id, "xcode");
+    assert!(engine.set_frontmost_app(Some("com.apple.dt.Xcode"), &mut dev_cfg));
+    assert_eq!(dev_cfg.active_profile_id, "xcode");
     let build = engine.handle_event(
-        &NormalizedInputEvent::ButtonDown {
-            control_id: "k1".to_string(),
-        },
+        &NormalizedInputEvent::ButtonDown { control_id: "k1".into() },
         200,
-        &mut cfg,
+        true,
+        350,
+        &mut dev_cfg,
     );
     assert_eq!(
         build,
         vec![EngineOutcome::DispatchAction(ActionKind::Shortcut {
-            key: "b".to_string(),
-            modifiers: vec!["command".to_string()],
+            key: "b".into(),
+            modifiers: vec!["command".into()],
         })]
     );
 
     // Unknown app falls back to global
-    assert!(engine.set_frontmost_app(Some("com.example.Unknown"), &mut cfg));
-    assert_eq!(cfg.active_profile_id, "global");
+    assert!(engine.set_frontmost_app(Some("com.example.Unknown"), &mut dev_cfg));
+    assert_eq!(dev_cfg.active_profile_id, "global");
 }
 
 #[test]
-fn atomic_storage_export_import_and_migration() {
+fn atomic_storage_export_import_and_v2_device_migration() {
     let dir = std::env::temp_dir().join(format!("macropad-storage-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = ConfigStore::with_dir(&dir);
 
     let mut cfg = MacroPadConfig::default();
-    cfg.orientation_degrees = 180;
     cfg.hold_threshold_ms = 450;
+    cfg.ensure_device_config(&ack05_blueprint()).orientation_degrees = 180;
+    cfg.ensure_device_config(&streamdeck_mk2_blueprint()).display_brightness = 65;
     store.save_config(&cfg).expect("save config");
 
     let loaded = store.load_config().expect("load config");
-    assert_eq!(loaded.orientation_degrees, 180);
+    assert_eq!(loaded.device_config("xppen-ack05").unwrap().orientation_degrees, 180);
+    assert_eq!(loaded.device_config("elgato-streamdeck-mk2").unwrap().display_brightness, 65);
     assert_eq!(loaded.hold_threshold_ms, 450);
 
     let exported = store.export_config_json(&loaded).expect("export");
     let imported = store.import_config_json(&exported).expect("import");
     assert_eq!(imported, loaded);
 
+    // Legacy v1 JSON migrates cleanly to schema_version 2 without fake profiles
+    let v1_migrated = store.import_config_json(r#"{"schema_version":1,"enabled":false,"hold_threshold_ms":400}"#).expect("migrate v1");
+    assert_eq!(v1_migrated.schema_version, 2);
+    assert!(!v1_migrated.enabled);
+    assert!(v1_migrated.devices.is_empty());
+
     let reset = store.reset_to_defaults().expect("reset");
-    assert_eq!(reset.orientation_degrees, 0);
+    assert!(reset.devices.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

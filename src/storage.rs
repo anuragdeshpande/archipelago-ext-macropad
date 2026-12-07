@@ -124,23 +124,23 @@ impl ConfigStore {
 
 fn parse_and_migrate_config(raw: &str) -> Result<MacroPadConfig, StorageError> {
     let mut config: MacroPadConfig = serde_json::from_str(raw)?;
-    if config.profiles.is_empty() {
-        return Err(StorageError::Validation(
-            "config must contain at least one profile".to_string(),
-        ));
+    if config.schema_version < 2 {
+        // v1 -> v2 migration drops old global demo profiles so each physical device initializes cleanly.
+        config.schema_version = 2;
+        config.devices.clear();
     }
-    if !config
-        .profiles
-        .iter()
-        .any(|p| p.id == config.active_profile_id)
-    {
-        config.active_profile_id = config.profiles[0].id.clone();
+    for dev_cfg in config.devices.values_mut() {
+        if dev_cfg.profiles.is_empty() {
+            dev_cfg.profiles.push(crate::model::presets::default_clean_global_profile(false));
+        }
+        if !dev_cfg.profiles.iter().any(|p| p.id == dev_cfg.active_profile_id) {
+            dev_cfg.active_profile_id = dev_cfg.profiles[0].id.clone();
+        }
+        dev_cfg.orientation_degrees = (dev_cfg.orientation_degrees % 360) / 90 * 90;
+        dev_cfg.display_brightness = dev_cfg.display_brightness.min(100);
     }
     if config.hold_threshold_ms < 100 {
         config.hold_threshold_ms = 100;
-    }
-    if config.schema_version == 0 {
-        config.schema_version = 1;
     }
     Ok(config)
 }

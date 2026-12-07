@@ -1,8 +1,14 @@
-use crate::model::presets::default_global_profile;
+use crate::model::presets::default_clean_global_profile;
+use crate::model::{ControlKind, DeviceDefinition};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 fn default_schema_version() -> u32 {
-    1
+    2
+}
+
+fn default_true() -> bool {
+    true
 }
 
 fn default_hold_threshold_ms() -> u64 {
@@ -11,6 +17,10 @@ fn default_hold_threshold_ms() -> u64 {
 
 fn default_display_brightness() -> u8 {
     80
+}
+
+fn default_profile_id() -> String {
+    "global".to_string()
 }
 
 /// Standardized, cross-platform actions that can be bound to any macropad control.
@@ -129,28 +139,65 @@ pub struct AppProfile {
     pub active_layer_id: String,
     pub active_dial_mode_id: String,
     pub layers: Vec<LayerDefinition>,
+    #[serde(default)]
     pub dial_modes: Vec<DialModeDefinition>,
 }
 
-/// Top-level extension configuration persisted to disk and synced to SDUI.
+/// Per-device configuration so multiple physical macropads run independently at the same time.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeviceConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub orientation_degrees: u16,
+    #[serde(default = "default_display_brightness")]
+    pub display_brightness: u8,
+    #[serde(default = "default_profile_id")]
+    pub active_profile_id: String,
+    #[serde(default)]
+    pub profiles: Vec<AppProfile>,
+}
+
+impl DeviceConfig {
+    pub fn clean(has_rotary: bool) -> Self {
+        Self {
+            enabled: true,
+            orientation_degrees: 0,
+            display_brightness: default_display_brightness(),
+            active_profile_id: default_profile_id(),
+            profiles: vec![default_clean_global_profile(has_rotary)],
+        }
+    }
+
+    pub fn clean_for_device(device: &DeviceDefinition) -> Self {
+        let has_rotary = device.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder);
+        Self::clean(has_rotary)
+    }
+}
+
+impl Default for DeviceConfig {
+    fn default() -> Self {
+        Self::clean(false)
+    }
+}
+
+/// Top-level extension configuration persisted to disk and synced to SDUI (`schema_version = 2`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MacroPadConfig {
     #[serde(default = "default_schema_version")]
     pub schema_version: u32,
+    #[serde(default = "default_true")]
     pub enabled: bool,
-    pub orientation_degrees: u16,
+    #[serde(default = "default_true")]
     pub show_all_labels: bool,
+    #[serde(default = "default_true")]
     pub show_live_activity_toasts: bool,
     #[serde(default = "default_hold_threshold_ms")]
     pub hold_threshold_ms: u64,
-    #[serde(default = "default_display_brightness")]
-    pub display_brightness: u8,
-    #[serde(default)]
-    pub active_device_id: Option<String>,
     #[serde(default)]
     pub onboarding_completed: bool,
-    pub active_profile_id: String,
-    pub profiles: Vec<AppProfile>,
+    #[serde(default)]
+    pub devices: BTreeMap<String, DeviceConfig>,
 }
 
 impl Default for MacroPadConfig {
@@ -158,15 +205,23 @@ impl Default for MacroPadConfig {
         Self {
             schema_version: default_schema_version(),
             enabled: true,
-            orientation_degrees: 0,
             show_all_labels: true,
             show_live_activity_toasts: true,
             hold_threshold_ms: default_hold_threshold_ms(),
-            display_brightness: default_display_brightness(),
-            active_device_id: Some("xppen-ack05".to_string()),
             onboarding_completed: false,
-            active_profile_id: "global".to_string(),
-            profiles: vec![default_global_profile()],
+            devices: BTreeMap::new(),
         }
+    }
+}
+
+impl MacroPadConfig {
+    pub fn device_config(&self, device_id: &str) -> Option<&DeviceConfig> {
+        self.devices.get(device_id)
+    }
+
+    pub fn ensure_device_config(&mut self, device: &DeviceDefinition) -> &mut DeviceConfig {
+        self.devices
+            .entry(device.id.clone())
+            .or_insert_with(|| DeviceConfig::clean_for_device(device))
     }
 }

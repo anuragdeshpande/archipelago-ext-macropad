@@ -1,6 +1,7 @@
 pub mod ack05;
 pub mod driver;
 pub mod streamdeck;
+pub mod streamdeck_render;
 
 pub use ack05::{ack05_blueprint, Ack05Driver, ACK05_PRODUCT_ID, ACK05_VENDOR_ID};
 pub use driver::{DeviceDriver, DriverDecodeOutput};

@@ -1,15 +1,15 @@
 {
   "id": "com.archipelago.macropad",
   "name": "MacroPad",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "executable": "archipelago-macropad",
   "developer": "Archipelago",
   "category": "Productivity",
   "licenseSPDX": "AGPL-3.0-or-later",
   "pricingTier": "free",
   "platforms": ["macOS 26+", "Windows 11"],
-  "supportedSurfaces": ["Notch", "Island", "Pill", "Dock Widget", "Settings"],
-  "capabilities": ["hid_devices", "bluetooth_le", "input_dispatch", "live_activity", "dock_widget", "settings_pane"],
+  "supportedSurfaces": ["Notch", "Island", "Pill", "Settings"],
+  "capabilities": ["hid_devices", "bluetooth_le", "input_dispatch", "live_activity", "settings_pane"],
   "usageFacts": {
     "cpu": "Insignificant",
     "ram": "Low",

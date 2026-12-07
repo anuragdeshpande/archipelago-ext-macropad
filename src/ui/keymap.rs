@@ -1,6 +1,7 @@
 use crate::model::{ActionKind, ControlKind, ControlShape, DeviceDefinition, LayerDefinition};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InteractiveKeyMapControl {
@@ -61,6 +62,7 @@ pub fn build_interactive_key_map_node(
             });
             let sublabel = layer
                 .and_then(|l| l.bindings.iter().find(|b| b.control_id == ctrl.id))
+                .filter(|b| !matches!(b.primary_action, ActionKind::Disabled) || b.custom_label.is_some())
                 .map(|b| b.custom_label.clone().unwrap_or_else(|| short_action_label(&b.primary_action)));
 
             InteractiveKeyMapControl {
@@ -76,7 +78,7 @@ pub fn build_interactive_key_map_node(
                 is_selected: selected_control_id == Some(ctrl.id.as_str()),
                 is_active: active_control_ids.iter().any(|id| id == &ctrl.id),
                 badge: ctrl.has_display_lcd.then(|| "LCD".into()),
-                action_id: Some(format!("select_control:{}", ctrl.id)),
+                action_id: Some(format!("dev:{}:select_control:{}", device.id, ctrl.id)),
             }
         })
         .collect();
@@ -90,10 +92,14 @@ pub fn build_interactive_key_map_node(
         controls,
     };
 
-    serde_json::json!({ "type": "interactive_key_map", "id": "macropad_interactive_key_map", "payload": payload })
+    serde_json::json!({
+        "type": "interactive_key_map",
+        "id": format!("macropad_interactive_key_map:{}", device.id),
+        "payload": payload
+    })
 }
 
-/// Formats a concise human-readable summary of an `ActionKind` for key labels and cheat-sheets.
+/// Formats a concise human-readable summary of an `ActionKind` for key tiles and labels.
 pub fn short_action_label(action: &ActionKind) -> String {
     match action {
         ActionKind::Shortcut { key, modifiers } => {
@@ -114,21 +120,25 @@ pub fn short_action_label(action: &ActionKind) -> String {
         ActionKind::OpenUrl { .. } => "Open URL".into(),
         ActionKind::SwitchLayer { target_layer_id } => target_layer_id.as_ref().map(|id| format!("Bank {id}")).unwrap_or_else(|| "Next Bank".into()),
         ActionKind::SwitchDialMode { target_mode_id } => target_mode_id.as_ref().map(|id| format!("Dial {id}")).unwrap_or_else(|| "Dial Mode".into()),
-        ActionKind::ToggleCheatSheet => "Cheat Sheet".into(),
-        ActionKind::Disabled => "Disabled".into(),
+        ActionKind::ToggleCheatSheet => "Unassigned".into(),
+        ActionKind::Disabled => "Unassigned".into(),
     }
 }
 
-/// Replaces `macropad_keymap_placeholder` inside a serialized SDUI tree with the real `interactive_key_map`.
-pub fn inject_interactive_key_map(node: &mut Value, key_map_node: &Value) {
-    if node.get("id").and_then(Value::as_str) == Some("macropad_keymap_placeholder") {
-        *node = key_map_node.clone();
-        return;
+/// Replaces `macropad_keymap_placeholder:<device_id>` nodes across root & `destination_nodes`.
+pub fn inject_interactive_key_maps(node: &mut Value, maps: &HashMap<String, Value>) {
+    if let Some(id) = node.get("id").and_then(Value::as_str) {
+        if let Some(dev_id) = id.strip_prefix("macropad_keymap_placeholder:") {
+            if let Some(key_map) = maps.get(dev_id) {
+                *node = key_map.clone();
+                return;
+            }
+        }
     }
     for key in ["children", "destination_nodes"] {
         if let Some(arr) = node.get_mut(key).and_then(Value::as_array_mut) {
             for child in arr {
-                inject_interactive_key_map(child, key_map_node);
+                inject_interactive_key_maps(child, maps);
             }
         }
     }

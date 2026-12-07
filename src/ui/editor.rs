@@ -1,41 +1,84 @@
 use crate::engine::{active_layer, active_profile};
-use crate::model::ControlKind;
-use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, text_input, toggle};
+use crate::model::{ControlKind, DeviceConfig};
+use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, toggle};
 use crate::ui::inspector::build_control_inspector_section;
 use crate::ui::keymap::short_action_label;
-use crate::ui::SettingsRenderState;
+use crate::ui::DeviceRenderEntry;
 use archipelago_sdk::sdui::{
-    ButtonNode, ButtonStyle, LabeledSliderNode, LogViewerNode, SDUINode, SegmentedControlNode,
-    SegmentedOption, TextNode, TextStyle,
+    ButtonNode, ButtonStyle, CalloutNode, LabeledSliderNode, LogViewerNode, SDUINode,
+    SegmentedControlNode, SegmentedOption, TextNode, TextStyle, Tone,
 };
 
-/// Builds the Visual Pad Editor, Selected-Control Binding Inspector, and Preferences/Tools sections.
-pub fn build_editor_sections(state: &SettingsRenderState<'_>) -> Vec<SDUINode> {
-    let config = state.config;
-    let device = state.active_device;
-    let profile = active_profile(config);
-    let layer = active_layer(config);
-    let mut sections = Vec::new();
+fn scoped(device_id: &str, suffix: &str) -> String {
+    format!("dev:{device_id}:{suffix}")
+}
 
-    // 1. Visual Pad & Context Pickers (Profile, Key Bank, conditional Dial Mode & Rotation)
-    let profile_opts = config.profiles.iter().map(|p| opt(&p.id, &p.name, p.app_identifier.clone(), Some("app.badge"), false)).collect();
+/// Builds the dedicated configuration sections pushed when clicking a device's collapsed sub-panel item.
+pub fn build_device_subpanel_nodes(entry: &DeviceRenderEntry<'_>, hold_threshold_ms: u64) -> Vec<SDUINode> {
+    let dev = entry.definition;
+    let cfg: &DeviceConfig = entry.device_config;
+    let dev_id = &dev.id;
+
+    let status_subtitle = match entry.battery_percent {
+        Some(p) if entry.is_charging => format!("{} · {}% charging", entry.transport_label, p),
+        Some(p) => format!("{} · {}% battery", entry.transport_label, p),
+        None => entry.transport_label.to_string(),
+    };
+
+    let mut nodes = vec![section(
+        &scoped(dev_id, "device_header_section"),
+        &dev.name,
+        Some(&status_subtitle),
+        vec![toggle(
+            &scoped(dev_id, "device_enabled_toggle"),
+            "Enable This Device",
+            Some("Process hardware inputs and update LCD keys independently of other controllers."),
+            Some("power"),
+            cfg.enabled,
+            &scoped(dev_id, "toggle_enabled"),
+            None,
+        )],
+    )];
+
+    if !entry.has_blueprint {
+        nodes.push(section(&scoped(dev_id, "unmapped_section"), "Unmapped Hardware", None, vec![
+            SDUINode::Callout(CalloutNode {
+                id: scoped(dev_id, "unknown_device_callout"),
+                title: Some("No Built-In Layout Matched".into()),
+                message: "Record physical presses and dial turns with Learn Mode to generate a custom blueprint.".into(),
+                icon: Some("plus.magnifyingglass".into()),
+                tone: Tone::Warning,
+                action_title: Some("Teach This Device".into()),
+                action_id: Some("start_open_learning".into()),
+            }),
+        ]));
+    }
+
+    if !cfg.enabled {
+        return nodes;
+    }
+
+    let profile = active_profile(cfg);
+    let layer = active_layer(cfg);
+
+    let profile_opts = cfg.profiles.iter().map(|p| opt(&p.id, &p.name, p.app_identifier.clone(), Some("app.badge"), false)).collect();
     let layer_opts = profile.map(|p| {
-        p.layers.iter().map(|l| opt(&l.id, &l.name, Some(format!("{} bindings", l.bindings.len())), Some("square.stack.3d.up"), !l.enabled)).collect()
+        p.layers.iter().map(|l| opt(&l.id, &l.name, Some(format!("{} bound", l.bindings.len())), Some("square.stack.3d.up"), !l.enabled)).collect()
     }).unwrap_or_default();
 
     let mut pad_children = vec![
-        picker("profile_picker", "Profile", None, Some("person.crop.rectangle.stack"), profile.map(|p| p.id.as_str()).unwrap_or("global"), profile_opts, "select_profile", Some("Profiles switch automatically when your foreground app changes.")),
-        picker("layer_picker", "Key Bank", None, Some("square.grid.2x2"), profile.map(|p| p.active_layer_id.as_str()).unwrap_or("g1"), layer_opts, "select_layer", None),
+        picker(&scoped(dev_id, "profile_picker"), "Profile", None, Some("person.crop.rectangle.stack"), profile.map(|p| p.id.as_str()).unwrap_or("global"), profile_opts, &scoped(dev_id, "select_profile"), Some("Profiles switch automatically when your foreground app changes.")),
+        picker(&scoped(dev_id, "layer_picker"), "Key Bank", None, Some("square.grid.2x2"), profile.map(|p| p.active_layer_id.as_str()).unwrap_or("g1"), layer_opts, &scoped(dev_id, "select_layer"), None),
     ];
 
-    if device.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder) {
+    if dev.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder) {
         let dial_opts = profile.map(|p| {
             p.dial_modes.iter().map(|d| opt(&d.id, &d.name, Some(format!("CW: {} · CCW: {}", short_action_label(&d.clockwise_action), short_action_label(&d.counter_clockwise_action))), Some("dial.min"), false)).collect()
         }).unwrap_or_default();
-        pad_children.push(picker("dial_mode_picker", "Dial Mode", None, Some("dial.high"), profile.map(|p| p.active_dial_mode_id.as_str()).unwrap_or("w1"), dial_opts, "select_dial_mode", None));
+        pad_children.push(picker(&scoped(dev_id, "dial_mode_picker"), "Dial Mode", None, Some("dial.high"), profile.map(|p| p.active_dial_mode_id.as_str()).unwrap_or("w1"), dial_opts, &scoped(dev_id, "select_dial_mode"), None));
     }
 
-    if device.supports_orientations {
+    if dev.supports_orientations {
         let seg_opts = ["0", "90", "180", "270"].into_iter().map(|deg| SegmentedOption {
             id: deg.into(),
             label: format!("{deg}°"),
@@ -43,114 +86,88 @@ pub fn build_editor_sections(state: &SettingsRenderState<'_>) -> Vec<SDUINode> {
             popover_title: None, popover_body: None, popover_footer: None, popover_nodes: None,
         }).collect();
         pad_children.push(SDUINode::SegmentedControl(SegmentedControlNode {
-            id: "orientation_segmented".into(),
+            id: scoped(dev_id, "orientation_segmented"),
             label: Some("Pad Rotation".into()),
-            subtitle: Some("Match how the remote rests on your desk.".into()),
-            selected_id: config.orientation_degrees.to_string(),
+            subtitle: Some("Match how this remote rests on your desk.".into()),
+            selected_id: cfg.orientation_degrees.to_string(),
             options: seg_opts,
-            action_id: "orientation_changed".into(),
-            info_text: Some("Rotates both the visual editor and cheat-sheet labels in 90° steps.".into()),
+            action_id: scoped(dev_id, "orientation_changed"),
+            info_text: Some("Rotates the visual layout in 90° steps.".into()),
             is_disabled: false,
             compact_labels: true,
         }));
     }
 
     pad_children.push(SDUINode::Text(
-        TextNode::new("macropad_keymap_placeholder", format!("Visual Map · {}", device.name)).style(TextStyle::Secondary),
+        TextNode::new(format!("macropad_keymap_placeholder:{dev_id}"), format!("Visual Map · {}", dev.name)).style(TextStyle::Secondary),
     ));
 
-    if device.controls.iter().any(|c| c.has_display_lcd) {
+    if dev.controls.iter().any(|c| c.has_display_lcd) {
         pad_children.push(SDUINode::LabeledSlider(LabeledSliderNode {
-            id: "display_brightness_slider".into(),
+            id: scoped(dev_id, "display_brightness_slider"),
             label: "LCD Key Brightness".into(),
             subtitle: None,
             icon: Some("sun.max".into()),
-            value: f64::from(config.display_brightness),
+            value: f64::from(cfg.display_brightness),
             min: 0.0,
             max: 100.0,
             step: Some(5.0),
             unit: Some("%".into()),
             precision: 0,
-            action_id: "display_brightness".into(),
+            action_id: scoped(dev_id, "display_brightness"),
             info_text: Some("Adjusts Stream Deck hardware LCD backlight level.".into()),
             is_disabled: false,
         }));
     }
 
-    sections.push(section(
-        "visual_pad_section",
-        &format!("Visual Pad · {}", device.name),
-        Some("Click any control to inspect or rebind its action."),
+    nodes.push(section(
+        &scoped(dev_id, "visual_pad_section"),
+        &format!("Visual Pad · {}", dev.name),
+        Some("Click any control to inspect or bind an action."),
         pad_children,
     ));
 
-    // 2. Contextual Selected Control Inspector
-    if let Some(ctrl) = device.controls.iter().find(|c| c.id == state.selected_control_id).or_else(|| device.controls.first()) {
-        sections.push(build_control_inspector_section(config, ctrl, layer));
+    if let Some(ctrl) = dev.controls.iter().find(|c| c.id == entry.selected_control_id).or_else(|| dev.controls.first()) {
+        nodes.push(build_control_inspector_section(dev, hold_threshold_ms, ctrl, layer));
     }
 
-    // 3. Preferences & Collapsed Presets/Backup/Diagnostics
-    let mut tools_children = vec![
-        btn_group("preset_buttons", vec![
-            btn_item("preset_xcode", "+ Xcode", Some("hammer"), "apply_preset:xcode", ButtonStyle::Default),
-            btn_item("preset_finder", "+ Finder", Some("folder"), "apply_preset:finder", ButtonStyle::Default),
-            btn_item("preset_browser", "+ Safari", Some("safari"), "apply_preset:browser", ButtonStyle::Default),
-            btn_item("preset_creative", "+ Creative", Some("paintbrush"), "apply_preset:creative", ButtonStyle::Default),
-        ]),
-        btn_group("config_io_buttons", vec![
-            btn_item("export_cfg_btn", "Export Profiles JSON", Some("square.and.arrow.up"), "export_config", ButtonStyle::Default),
-            btn_item("learn_open_btn", "Teach Unknown Device", Some("plus.magnifyingglass"), "start_open_learning", ButtonStyle::Default),
-            btn_item("reset_cfg_btn", "Reset Defaults", Some("arrow.counterclockwise"), "reset_defaults", ButtonStyle::Destructive),
-        ]),
-    ];
-    if let Some(exported) = state.exported_json_preview {
-        tools_children.push(text_input("config_json_box", "Profile JSON (Paste to Import)", exported, None, true, "import_config", false));
-    }
-    tools_children.push(build_diagnostics_disclosure(state));
-
-    sections.push(section("preferences_and_tools_section", "Preferences & Tools", None, vec![
-        toggle(
-            "show_all_labels_toggle",
-            "Show All Key Labels",
-            Some("Display bound action titles on every key tile."),
-            Some("tag"),
-            config.show_all_labels,
-            "show_all_labels",
-            None,
-        ),
-        toggle(
-            "live_activity_toasts_toggle",
-            "Live Activity Mode Toasts",
-            Some("Show Notch/Island confirmation when switching banks or dial modes."),
-            Some("rectangle.topthird.inset.filled"),
-            config.show_live_activity_toasts,
-            "live_activity_toasts",
-            Some("Transient toasts pause their countdown while hovered."),
-        ),
+    let bound_count = layer.map(|l| l.bindings.len()).unwrap_or(0);
+    nodes.push(section(&scoped(dev_id, "device_tools_section"), "Device Tools", None, vec![
         disclosure(
-            "tools_disclosure",
-            "App Presets, Backup & Diagnostics",
-            Some(format!("{} app profile(s) · {} packet event(s)", config.profiles.len(), state.diagnostics_logs.len())),
+            &scoped(dev_id, "device_tools_disclosure"),
+            "Calibration, Optional Presets & Reset",
+            Some(format!("{} profile(s) · {bound_count} binding(s) in bank", cfg.profiles.len())),
             "wrench.and.screwdriver",
-            tools_children,
+            vec![
+                btn_group(&scoped(dev_id, "calibrate_btns"), vec![
+                    btn_item(&scoped(dev_id, "calibrate_btn"), "Calibrate Controls", Some("waveform.path.ecg"), &scoped(dev_id, "start_learning"), ButtonStyle::Default),
+                    btn_item(&scoped(dev_id, "reset_device_btn"), "Clear Device Bindings", Some("trash"), &scoped(dev_id, "reset_device"), ButtonStyle::Destructive),
+                ]),
+                btn_group(&scoped(dev_id, "preset_buttons"), vec![
+                    btn_item(&scoped(dev_id, "preset_xcode"), "+ Xcode", Some("hammer"), &scoped(dev_id, "apply_preset:xcode"), ButtonStyle::Default),
+                    btn_item(&scoped(dev_id, "preset_finder"), "+ Finder", Some("folder"), &scoped(dev_id, "apply_preset:finder"), ButtonStyle::Default),
+                    btn_item(&scoped(dev_id, "preset_browser"), "+ Safari", Some("safari"), &scoped(dev_id, "apply_preset:browser"), ButtonStyle::Default),
+                    btn_item(&scoped(dev_id, "preset_creative"), "+ Creative", Some("paintbrush"), &scoped(dev_id, "apply_preset:creative"), ButtonStyle::Default),
+                ]),
+            ],
         ),
     ]));
 
-    sections
+    nodes
 }
 
 /// Shared collapsed disclosure displaying live HID/BLE packet & action logs.
-pub fn build_diagnostics_disclosure(state: &SettingsRenderState<'_>) -> SDUINode {
+pub fn build_diagnostics_disclosure(logs: &[String]) -> SDUINode {
     disclosure(
         "diagnostics_disclosure",
         "Live Packet & Action Diagnostics",
-        Some(format!("{} recent event(s)", state.diagnostics_logs.len())),
+        Some(format!("{} recent event(s)", logs.len())),
         "terminal",
         vec![
             SDUINode::LogViewer(LogViewerNode {
                 id: "diagnostics_log_viewer".into(),
                 title: Some("HID / BLE & Action Trace".into()),
-                lines: state.diagnostics_logs.to_vec(),
+                lines: logs.to_vec(),
                 max_height: 180.0,
                 monospaced: true,
                 ansi_colors: true,
