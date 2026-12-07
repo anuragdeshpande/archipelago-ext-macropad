@@ -1,7 +1,12 @@
 pub mod devices;
+pub mod engine;
 pub mod extension;
+pub mod extension_hardware;
+pub mod extension_ui_actions;
 pub mod learning;
 pub mod model;
+pub mod storage;
+pub mod transport;
 pub mod ui;
 
 pub use extension::MacroPadExtension;

@@ -1,0 +1,221 @@
+use crate::devices::driver::{DeviceDriver, DriverDecodeOutput};
+use crate::model::{
+    ActionKind, ControlDefinition, ControlGeometry, ControlKind, ControlShape, DeviceDefinition,
+    LayerDefinition, PacketNormalizer, RawPacket, RawSignalSignature, TransportKind,
+};
+use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand};
+
+pub const ELGATO_VENDOR_ID: u16 = 0x0FD9;
+pub const STREAMDECK_MK2_PID: u16 = 0x0080;
+pub const STREAMDECK_V2_PID: u16 = 0x006D;
+pub const STREAMDECK_MINI_PID: u16 = 0x0063;
+pub const STREAMDECK_XL_PID: u16 = 0x006C;
+pub const STREAMDECK_XL_V2_PID: u16 = 0x008F;
+pub const STREAMDECK_PLUS_PID: u16 = 0x0084;
+
+const MK2_PACKET_SIZE: usize = 1024;
+const MK2_HEADER_SIZE: usize = 8;
+
+/// Hardware geometry & protocol layout for a Stream Deck family model.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StreamDeckModelSpec {
+    pub pid: u16,
+    pub id: &'static str,
+    pub name: &'static str,
+    pub rows: usize,
+    pub cols: usize,
+    pub button_offset: usize,
+    pub icon_size_px: u16,
+}
+
+pub fn streamdeck_spec_for_pid(pid: u16) -> Option<StreamDeckModelSpec> {
+    let (id, name, rows, cols, button_offset, icon_size_px) = match pid {
+        STREAMDECK_MK2_PID => ("elgato-streamdeck-mk2", "Elgato Stream Deck MK.2", 3, 5, 4, 72),
+        STREAMDECK_V2_PID => ("elgato-streamdeck-v2", "Elgato Stream Deck (v2)", 3, 5, 4, 72),
+        STREAMDECK_MINI_PID => ("elgato-streamdeck-mini", "Elgato Stream Deck Mini", 2, 3, 1, 80),
+        STREAMDECK_XL_PID | STREAMDECK_XL_V2_PID => ("elgato-streamdeck-xl", "Elgato Stream Deck XL", 4, 8, 4, 96),
+        STREAMDECK_PLUS_PID => ("elgato-streamdeck-plus", "Elgato Stream Deck +", 2, 4, 4, 120),
+        _ => return None,
+    };
+    Some(StreamDeckModelSpec { pid, id, name, rows, cols, button_offset, icon_size_px })
+}
+
+/// Builds a `DeviceDefinition` blueprint for any supported Stream Deck family PID.
+pub fn streamdeck_blueprint_for(spec: StreamDeckModelSpec) -> DeviceDefinition {
+    let col_step = 0.86 / (spec.cols.max(1) as f64);
+    let row_step = 0.78 / (spec.rows.max(1) as f64);
+    let mut controls = Vec::with_capacity(spec.rows * spec.cols);
+
+    for row in 0..spec.rows {
+        for col in 0..spec.cols {
+            let idx = row * spec.cols + col;
+            controls.push(ControlDefinition {
+                id: format!("k{}", idx + 1),
+                label: format!("Key {}", idx + 1),
+                kind: ControlKind::Button,
+                has_display_lcd: true,
+                geometry: Some(ControlGeometry {
+                    x: 0.07 + (col as f64) * col_step,
+                    y: 0.11 + (row as f64) * row_step,
+                    width: (col_step * 0.80).min(0.24),
+                    height: (row_step * 0.78).min(0.32),
+                    shape: ControlShape::RoundedRect,
+                }),
+                signature: Some(RawSignalSignature {
+                    report_id: 0x01,
+                    byte_offset: spec.button_offset + idx,
+                    bitmask: 0,
+                    expected_value: Some(0x01),
+                    is_signed_delta: false,
+                }),
+            });
+        }
+    }
+
+    DeviceDefinition {
+        id: spec.id.into(),
+        name: spec.name.into(),
+        vendor_id: ELGATO_VENDOR_ID,
+        product_id: spec.pid,
+        supported_transports: vec![TransportKind::UsbHid],
+        controls,
+        supports_orientations: false,
+    }
+}
+
+/// Clean-room hardware blueprint for the Elgato Stream Deck MK.2 (0x0FD9:0x0080).
+pub fn streamdeck_mk2_blueprint() -> DeviceDefinition {
+    streamdeck_blueprint_for(streamdeck_spec_for_pid(STREAMDECK_MK2_PID).expect("mk2 spec"))
+}
+
+/// Clean-room Elgato Stream Deck driver supporting MK.2 and sibling VID `0x0FD9` models.
+#[derive(Debug, Clone)]
+pub struct StreamDeckDriver {
+    spec: StreamDeckModelSpec,
+    normalizer: PacketNormalizer,
+}
+
+impl Default for StreamDeckDriver {
+    fn default() -> Self {
+        Self::for_pid(STREAMDECK_MK2_PID).expect("mk2 driver")
+    }
+}
+
+impl StreamDeckDriver {
+    pub fn for_pid(pid: u16) -> Option<Self> {
+        let spec = streamdeck_spec_for_pid(pid)?;
+        Some(Self { spec, normalizer: PacketNormalizer::new(streamdeck_blueprint_for(spec)) })
+    }
+
+    /// Encodes a clean-room baseline JPEG payload embedding key metadata + SOI..EOI framing.
+    pub fn render_key_jpeg(label: &str, accent_rgb: [u8; 3]) -> Vec<u8> {
+        let meta = format!("archipelago:{label}:{:02X}{:02X}{:02X}", accent_rgb[0], accent_rgb[1], accent_rgb[2]);
+        let com_len = (meta.len() + 2) as u16;
+        let mut bytes = Vec::with_capacity(64 + meta.len());
+        bytes.extend_from_slice(&[
+            0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, b'J', b'F', b'I', b'F', 0x00, 0x01, 0x01, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00,
+            0xFF, 0xFE,
+        ]);
+        bytes.extend_from_slice(&com_len.to_be_bytes());
+        bytes.extend_from_slice(meta.as_bytes());
+        bytes.extend_from_slice(&[
+            0xFF, 0xC0, 0x00, 0x0B, 0x08, 0x00, 0x48, 0x00, 0x48, 0x01, 0x01, 0x11, 0x00,
+            0xFF, 0xDA, 0x00, 0x08, 0x01, 0x01, 0x00, 0x00, 0x3F, 0x00, 0x7F, 0x00, 0xFF, 0xD9,
+        ]);
+        bytes
+    }
+
+    /// Splits an encoded key image into 1024-byte HID output reports (`report_id 0x02`).
+    pub fn packetize_mk2_image(key_index: u8, image_bytes: &[u8]) -> Vec<Vec<u8>> {
+        let max_chunk = MK2_PACKET_SIZE - MK2_HEADER_SIZE;
+        let total_chunks = image_bytes.len().max(1).div_ceil(max_chunk);
+        (0..total_chunks)
+            .map(|page| {
+                let start = page * max_chunk;
+                let end = ((page + 1) * max_chunk).min(image_bytes.len());
+                let chunk = if start < image_bytes.len() { &image_bytes[start..end] } else { &[] };
+                let mut pkt = vec![0u8; MK2_PACKET_SIZE];
+                pkt[0] = 0x02;
+                pkt[1] = 0x07;
+                pkt[2] = key_index;
+                pkt[3] = u8::from(page + 1 == total_chunks);
+                pkt[4..6].copy_from_slice(&(chunk.len() as u16).to_le_bytes());
+                pkt[6..8].copy_from_slice(&(page as u16).to_le_bytes());
+                pkt[MK2_HEADER_SIZE..MK2_HEADER_SIZE + chunk.len()].copy_from_slice(chunk);
+                pkt
+            })
+            .collect()
+    }
+}
+
+impl DeviceDriver for StreamDeckDriver {
+    fn driver_id(&self) -> &'static str {
+        self.spec.id
+    }
+
+    fn matches(&self, info: &HardwareDeviceInfo) -> bool {
+        info.vendor_id == ELGATO_VENDOR_ID && streamdeck_spec_for_pid(info.product_id).is_some()
+    }
+
+    fn blueprint(&self) -> DeviceDefinition {
+        self.normalizer.device().clone()
+    }
+
+    fn init_commands(&self, device_key: &str, _transport: TransportKind) -> Vec<HardwareTransportCommand> {
+        self.set_brightness_commands(device_key, 80)
+    }
+
+    fn decode_report(&mut self, report_id: u8, payload: &[u8]) -> DriverDecodeOutput {
+        let packet = RawPacket { report_id, payload: payload.to_vec() };
+        DriverDecodeOutput { events: self.normalizer.normalize(&packet), battery_percent: None, is_charging: None }
+    }
+
+    fn active_control_ids(&self) -> Vec<String> {
+        self.normalizer.active_control_ids()
+    }
+
+    fn apply_calibrated_definition(&mut self, device: DeviceDefinition) {
+        self.normalizer.set_device(device);
+    }
+
+    fn set_brightness_commands(&self, device_key: &str, percent: u8) -> Vec<HardwareTransportCommand> {
+        let mut payload = vec![0u8; 32];
+        payload[..3].copy_from_slice(&[0x03, 0x08, percent.min(100)]);
+        vec![HardwareTransportCommand::SendHidFeatureReport {
+            device_key: device_key.into(),
+            report_id: 0x03,
+            payload,
+        }]
+    }
+
+    fn render_layer_commands(
+        &self,
+        device_key: &str,
+        layer: &LayerDefinition,
+        device: &DeviceDefinition,
+    ) -> Vec<HardwareTransportCommand> {
+        device
+            .controls
+            .iter()
+            .enumerate()
+            .filter(|(_, c)| c.has_display_lcd)
+            .flat_map(|(idx, ctrl)| {
+                let active = layer.bindings.iter().find(|b| b.control_id == ctrl.id);
+                let (label, accent) = match active {
+                    Some(b) if !matches!(b.primary_action, ActionKind::Disabled) => (
+                        b.custom_label.as_deref().unwrap_or(&ctrl.label),
+                        [0x0D, 0xFD, 0xCA],
+                    ),
+                    _ => ("", [0x1C, 0x1C, 0x1E]),
+                };
+                Self::packetize_mk2_image(idx as u8, &Self::render_key_jpeg(label, accent))
+                    .into_iter()
+                    .map(move |payload| HardwareTransportCommand::SendHidOutputReport {
+                        device_key: device_key.into(),
+                        report_id: 0x02,
+                        payload,
+                    })
+            })
+            .collect()
+    }
+}

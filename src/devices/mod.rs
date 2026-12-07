@@ -1,6 +1,17 @@
-use crate::model::{
-    ControlDefinition, ControlGeometry, ControlKind, ControlShape, DeviceDefinition, TransportKind,
+pub mod ack05;
+pub mod driver;
+pub mod streamdeck;
+
+pub use ack05::{ack05_blueprint, Ack05Driver, ACK05_PRODUCT_ID, ACK05_VENDOR_ID};
+pub use driver::{DeviceDriver, DriverDecodeOutput};
+pub use streamdeck::{
+    streamdeck_blueprint_for, streamdeck_mk2_blueprint, streamdeck_spec_for_pid,
+    StreamDeckDriver, ELGATO_VENDOR_ID, STREAMDECK_MINI_PID, STREAMDECK_MK2_PID,
+    STREAMDECK_XL_PID,
 };
+
+use crate::model::DeviceDefinition;
+use crate::transport::HardwareDeviceInfo;
 use std::collections::HashMap;
 
 /// Registry of built-in clean-room device blueprints and user-learned devices.
@@ -29,110 +40,102 @@ impl DeviceDescriptorRegistry {
         self.devices.get(id)
     }
 
+    pub fn find_by_vid_pid(&self, vendor_id: u16, product_id: u16) -> Option<&DeviceDefinition> {
+        self.devices
+            .values()
+            .find(|d| d.vendor_id == vendor_id && d.product_id == product_id)
+    }
+
     pub fn list(&self) -> Vec<&DeviceDefinition> {
         let mut items: Vec<&DeviceDefinition> = self.devices.values().collect();
         items.sort_by(|a, b| a.name.cmp(&b.name));
         items
     }
-}
 
-/// Clean-room hardware blueprint for the XP-Pen ACK05 Wireless Shortcut Remote (0x28BD:0x0202).
-///
-/// Layout coordinates are normalized 0.0–1.0 on a landscape 780x359 grid.
-pub fn ack05_blueprint() -> DeviceDefinition {
-    let rect = |x: f64, y: f64, w: f64, h: f64| -> Option<ControlGeometry> {
-        Some(ControlGeometry {
-            x: x / 780.0,
-            y: y / 359.0,
-            width: w / 780.0,
-            height: h / 359.0,
-            shape: ControlShape::RoundedRect,
-        })
-    };
-
-    let button = |id: &str, label: &str, x: f64, y: f64, w: f64, h: f64| ControlDefinition {
-        id: id.to_string(),
-        label: label.to_string(),
-        kind: ControlKind::Button,
-        has_display_lcd: false,
-        geometry: rect(x, y, w, h),
-        signature: None,
-    };
-
-    let controls = vec![
-        button("k1", "K1", 337.0, 100.0, 52.0, 53.0),
-        button("k2", "K2", 397.0, 100.0, 52.0, 53.0),
-        button("k3", "K3", 456.0, 100.0, 52.0, 53.0),
-        button("k4", "K4", 337.0, 161.0, 52.0, 53.0),
-        button("k5", "K5", 397.0, 161.0, 52.0, 53.0),
-        button("k6", "K6", 456.0, 161.0, 52.0, 53.0),
-        button("k7", "K7 (Tall)", 516.0, 100.0, 52.0, 114.0),
-        button("k8", "K8", 337.0, 222.0, 52.0, 53.0),
-        button("k9", "K9 (Wide)", 397.0, 222.0, 111.0, 53.0),
-        button("k10", "K10", 516.0, 222.0, 52.0, 53.0),
-        button("k11", "Dial Center", 222.0, 111.0, 48.0, 48.0),
-        ControlDefinition {
-            id: "d1".to_string(),
-            label: "Rotary Dial".to_string(),
-            kind: ControlKind::RotaryEncoder,
-            has_display_lcd: false,
-            geometry: Some(ControlGeometry {
-                x: 181.0 / 780.0,
-                y: 70.0 / 359.0,
-                width: 130.0 / 780.0,
-                height: 130.0 / 359.0,
-                shape: ControlShape::Ring,
-            }),
-            signature: None,
-        },
-    ];
-
-    DeviceDefinition {
-        id: "xppen-ack05".to_string(),
-        name: "XP-Pen ACK05 Shortcut Remote".to_string(),
-        vendor_id: 0x28BD,
-        product_id: 0x0202,
-        supported_transports: vec![
-            TransportKind::UsbWirelessDongle,
-            TransportKind::UsbHid,
-            TransportKind::BluetoothLe,
-        ],
-        controls,
-        supports_orientations: true,
+    pub fn all_cloned(&self) -> Vec<DeviceDefinition> {
+        let mut items: Vec<DeviceDefinition> = self.devices.values().cloned().collect();
+        items.sort_by(|a, b| a.name.cmp(&b.name));
+        items
     }
 }
 
-/// Clean-room hardware blueprint for the Elgato Stream Deck MK.2 (0x0FD9:0x0080).
-pub fn streamdeck_mk2_blueprint() -> DeviceDefinition {
-    let mut controls = Vec::with_capacity(15);
-    for row in 0..3 {
-        for col in 0..5 {
-            let idx = row * 5 + col + 1;
-            controls.push(ControlDefinition {
-                id: format!("k{idx}"),
-                label: format!("Key {idx}"),
-                kind: ControlKind::Button,
-                has_display_lcd: true,
-                geometry: Some(ControlGeometry {
-                    x: 0.08 + (col as f64) * 0.175,
-                    y: 0.12 + (row as f64) * 0.27,
-                    width: 0.14,
-                    height: 0.21,
-                    shape: ControlShape::RoundedRect,
-                }),
-                signature: None,
-            });
+/// Instantiates the matching clean-room `DeviceDriver` for an attached hardware device,
+/// falling back to a generic learned-signature driver if a matching custom blueprint exists.
+pub fn driver_for_device(
+    info: &HardwareDeviceInfo,
+    registry: &DeviceDescriptorRegistry,
+) -> Option<Box<dyn DeviceDriver>> {
+    let ack05 = Ack05Driver::new();
+    if ack05.matches(info) {
+        let mut drv = ack05;
+        if let Some(calibrated) = registry.get("xppen-ack05") {
+            drv.apply_calibrated_definition(calibrated.clone());
+        }
+        return Some(Box::new(drv));
+    }
+
+    if info.vendor_id == ELGATO_VENDOR_ID {
+        if let Some(mut drv) = StreamDeckDriver::for_pid(info.product_id) {
+            if let Some(calibrated) = registry.get(drv.driver_id()) {
+                drv.apply_calibrated_definition(calibrated.clone());
+            }
+            return Some(Box::new(drv));
         }
     }
 
-    DeviceDefinition {
-        id: "elgato-streamdeck-mk2".to_string(),
-        name: "Elgato Stream Deck MK.2".to_string(),
-        vendor_id: 0x0FD9,
-        product_id: 0x0080,
-        supported_transports: vec![TransportKind::UsbHid],
-        controls,
-        supports_orientations: false,
+    if let Some(custom) = registry.find_by_vid_pid(info.vendor_id, info.product_id) {
+        return Some(Box::new(GenericLearnedDriver::new(custom.clone())));
+    }
+
+    None
+}
+
+/// Generic signature-driven driver for any user-learned USB HID or BLE macropad.
+#[derive(Debug, Clone)]
+pub struct GenericLearnedDriver {
+    normalizer: crate::model::PacketNormalizer,
+}
+
+impl GenericLearnedDriver {
+    pub fn new(device: DeviceDefinition) -> Self {
+        Self {
+            normalizer: crate::model::PacketNormalizer::new(device),
+        }
+    }
+}
+
+impl DeviceDriver for GenericLearnedDriver {
+    fn driver_id(&self) -> &'static str {
+        "generic-learned"
+    }
+
+    fn matches(&self, info: &HardwareDeviceInfo) -> bool {
+        let dev = self.normalizer.device();
+        dev.vendor_id == info.vendor_id && dev.product_id == info.product_id
+    }
+
+    fn blueprint(&self) -> DeviceDefinition {
+        self.normalizer.device().clone()
+    }
+
+    fn decode_report(&mut self, report_id: u8, payload: &[u8]) -> DriverDecodeOutput {
+        let pkt = crate::model::RawPacket {
+            report_id,
+            payload: payload.to_vec(),
+        };
+        DriverDecodeOutput {
+            events: self.normalizer.normalize(&pkt),
+            battery_percent: None,
+            is_charging: None,
+        }
+    }
+
+    fn active_control_ids(&self) -> Vec<String> {
+        self.normalizer.active_control_ids()
+    }
+
+    fn apply_calibrated_definition(&mut self, device: DeviceDefinition) {
+        self.normalizer.set_device(device);
     }
 }
 
@@ -144,14 +147,16 @@ mod tests {
     fn registry_contains_ack05_and_streamdeck_blueprints() {
         let registry = DeviceDescriptorRegistry::default();
         let ack05 = registry.get("xppen-ack05").expect("ack05 blueprint");
-        assert_eq!(ack05.controls.len(), 12); // 10 buttons + dial center + rotary dial
+        assert_eq!(ack05.controls.len(), 12);
         assert_eq!(ack05.vendor_id, 0x28BD);
         assert_eq!(ack05.product_id, 0x0202);
+        assert!(ack05.controls.iter().all(|c| c.signature.is_some()));
 
         let sd = registry
             .get("elgato-streamdeck-mk2")
             .expect("stream deck blueprint");
         assert_eq!(sd.controls.len(), 15);
         assert!(sd.controls.iter().all(|c| c.has_display_lcd));
+        assert!(sd.controls.iter().all(|c| c.signature.is_some()));
     }
 }

@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
 
 /// Connection transport used by a macropad or shortcut controller.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -38,6 +39,49 @@ pub struct ControlGeometry {
     pub shape: ControlShape,
 }
 
+impl ControlGeometry {
+    /// Returns a copy of this geometry rotated clockwise by `orientation_degrees` (`0`, `90`, `180`, `270`).
+    pub fn rotated(&self, orientation_degrees: u16) -> ControlGeometry {
+        let normalized = (orientation_degrees % 360) / 90 * 90;
+        let (x, y, width, height) = match normalized {
+            90 => (
+                1.0 - (self.y + self.height),
+                self.x,
+                self.height,
+                self.width,
+            ),
+            180 => (
+                1.0 - (self.x + self.width),
+                1.0 - (self.y + self.height),
+                self.width,
+                self.height,
+            ),
+            270 => (
+                self.y,
+                1.0 - (self.x + self.width),
+                self.height,
+                self.width,
+            ),
+            _ => (self.x, self.y, self.width, self.height),
+        };
+
+        ControlGeometry {
+            x: x.clamp(0.0, 1.0),
+            y: y.clamp(0.0, 1.0),
+            width: width.clamp(0.0, 1.0),
+            height: height.clamp(0.0, 1.0),
+            shape: self.shape,
+        }
+    }
+}
+
+/// Raw HID or BLE GATT packet passed into the normalization engine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RawPacket {
+    pub report_id: u8,
+    pub payload: Vec<u8>,
+}
+
 /// Raw HID or BLE GATT report signature extracted from a protocol spec or Learn Mode.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RawSignalSignature {
@@ -72,6 +116,40 @@ pub struct DeviceDefinition {
     pub supported_transports: Vec<TransportKind>,
     pub controls: Vec<ControlDefinition>,
     pub supports_orientations: bool,
+}
+
+impl DeviceDefinition {
+    /// Validates structural invariants (non-empty identity, transports, unique control IDs, 0.0–1.0 geometry).
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() {
+            return Err("device id must not be empty".to_string());
+        }
+        if self.name.trim().is_empty() {
+            return Err("device name must not be empty".to_string());
+        }
+        if self.supported_transports.is_empty() {
+            return Err("device must support at least one transport".to_string());
+        }
+        let mut seen = HashSet::new();
+        for control in &self.controls {
+            if control.id.trim().is_empty() {
+                return Err("control id must not be empty".to_string());
+            }
+            if !seen.insert(control.id.as_str()) {
+                return Err(format!("duplicate control id '{}'", control.id));
+            }
+            if let Some(geom) = &control.geometry {
+                let values = [geom.x, geom.y, geom.width, geom.height];
+                if values.iter().any(|v| !v.is_finite() || *v < 0.0 || *v > 1.0) {
+                    return Err(format!(
+                        "control '{}' geometry must be within 0.0..=1.0",
+                        control.id
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// Normalized device-agnostic input event emitted by hardware drivers or learned decoders.

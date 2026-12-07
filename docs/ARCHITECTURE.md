@@ -68,7 +68,7 @@ Per Archipelago's out-of-process security architecture:
 
 - **This Repository (`archipelago-ext-macropad`)** owns device blueprints, Learn Mode protocol diffing, profile storage, layer/dial state machines, action resolution, and SDUI surface specs.
 - **Host Bridges in `archipelago-universal`** (`SurfaceCore` on macOS, Rust/WinUI 3 host on Windows) own OS TCC permissions and hardware/input mediation:
-  - Generic USB HID & BLE device streaming bridge
-  - Frontmost application observer (`frontmost_app_changed`)
-  - Host-mediated keyboard/mouse/system input dispatch & media control (`HostMediaControlBridge` / `HostInputAndFocusBridge`)
-  - Generic `interactive_key_map` SDUI v2 node (in `SurfaceContracts` / `SurfaceUI`) for rich visual device layout rendering
+  - Generic USB HID & BLE device streaming bridge (`HostHardwareDeviceBridge` on macOS via `IOHIDManager`/`CoreBluetooth`; Windows HID + `Windows.Devices.Bluetooth` in `crates/archipelago-core`)
+  - Frontmost application observer (`host_frontmost_app_changed`)
+  - Host-mediated keyboard/mouse/system input dispatch & media control (`HostInputDispatchBridge`, `HostMediaControlBridge`, `HostInputAndFocusBridge`)
+  - Generic `interactive_key_map` SDUI v2 node (in `SurfaceContracts` / `SurfaceUI` / `crates/archipelago-sdk`) for rich visual device layout rendering

@@ -25,6 +25,8 @@ cargo test --verbose
 cargo build --release
 ```
 
-## License
+## License & Trademarks
 
 Licensed under the **GNU Affero General Public License v3.0 or later** (`AGPL-3.0-or-later`). See [LICENSE](LICENSE).
+
+**Trademarks & Clean-Room Notice**: Product names and hardware identifiers (including XP-Pen ACK05 and Elgato Stream Deck) are trademarks of their respective owners and are used strictly in a nominative sense to identify compatible hardware. This project is an independent, clean-room implementation and is not affiliated with or endorsed by any hardware vendor.
