@@ -61,6 +61,8 @@ pub enum ActionKind {
         name: String,
     },
     FolderBack,
+    ToggleKeyMapOverlay,
+    ToggleRadialRing,
     ToggleCheatSheet,
     Disabled,
 }

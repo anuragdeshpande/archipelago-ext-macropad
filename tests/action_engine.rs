@@ -278,3 +278,34 @@ fn unlimited_nested_folders_and_app_name_profile_matching() {
     assert_eq!(dev_cfg.active_profile_id, "xcode");
     assert!(engine.folder_stack().is_empty());
 }
+
+#[test]
+fn toggle_overlay_and_ring_actions_work_via_button_and_touch_tap() {
+    let bp = ack05_blueprint();
+    let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
+    dev_cfg.profiles[0].layers[0].bindings.push(ControlBinding {
+        control_id: "dial_press".into(),
+        custom_label: Some("Overlay".into()),
+        primary_action: ActionKind::ToggleKeyMapOverlay,
+        hold_action: Some(ActionKind::ToggleRadialRing),
+    });
+
+    let mut engine = ActionEngine::new();
+    // Short press triggers ToggleKeyMapOverlay
+    let d1 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "dial_press".into() }, 100, true, 350, &mut dev_cfg);
+    assert!(d1.is_empty());
+    let u1 = engine.handle_event(&NormalizedInputEvent::ButtonUp { control_id: "dial_press".into() }, 180, true, 350, &mut dev_cfg);
+    assert_eq!(u1, vec![EngineOutcome::ToggleKeyMapOverlay]);
+
+    // Long hold triggers ToggleRadialRing
+    let d2 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "dial_press".into() }, 300, true, 350, &mut dev_cfg);
+    assert!(d2.is_empty());
+    let h2 = engine.poll_holds(700, true, 350, &mut dev_cfg);
+    assert_eq!(h2, vec![EngineOutcome::ToggleRadialRing]);
+    let u2 = engine.handle_event(&NormalizedInputEvent::ButtonUp { control_id: "dial_press".into() }, 720, true, 350, &mut dev_cfg);
+    assert!(u2.is_empty());
+
+    // Floating overlay TouchTap immediately invokes primary_action
+    let tap = engine.handle_event(&NormalizedInputEvent::TouchTap { control_id: "dial_press".into() }, 800, true, 350, &mut dev_cfg);
+    assert_eq!(tap, vec![EngineOutcome::ToggleKeyMapOverlay]);
+}

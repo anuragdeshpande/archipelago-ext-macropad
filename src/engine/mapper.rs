@@ -13,6 +13,8 @@ pub enum EngineOutcome {
     LayerSwitched { layer_id: String, layer_name: String },
     DialModeSwitched { mode_id: String, mode_name: String },
     FolderChanged { path: Vec<String> },
+    ToggleKeyMapOverlay,
+    ToggleRadialRing,
 }
 
 #[derive(Debug, Clone)]
@@ -187,6 +189,8 @@ impl ActionEngine {
                     outcomes.push(EngineOutcome::FolderChanged { path: self.folder_stack.clone() });
                 }
             }
+            ActionKind::ToggleKeyMapOverlay => outcomes.push(EngineOutcome::ToggleKeyMapOverlay),
+            ActionKind::ToggleRadialRing => outcomes.push(EngineOutcome::ToggleRadialRing),
             other => outcomes.push(EngineOutcome::DispatchAction(other)),
         }
     }
@@ -281,6 +285,8 @@ pub fn action_to_ipc(action: &ActionKind) -> Option<(&'static str, Value)> {
         | ActionKind::SwitchDialMode { .. }
         | ActionKind::OpenFolder { .. }
         | ActionKind::FolderBack
+        | ActionKind::ToggleKeyMapOverlay
+        | ActionKind::ToggleRadialRing
         | ActionKind::ToggleCheatSheet
         | ActionKind::Disabled => return None,
     })

@@ -7,7 +7,10 @@ pub mod profile_layout;
 pub mod settings;
 pub mod surfaces;
 
-pub use keymap::{build_profile_key_map_node, short_action_label};
+pub use keymap::{
+    build_calibration_key_map_node, build_overlay_spec_json, build_profile_key_map_node,
+    short_action_label,
+};
 pub use onboarding::OnboardingState;
 pub use settings::{
     build_settings_pane, build_settings_pane_json, DeviceRenderEntry, SettingsRenderState,

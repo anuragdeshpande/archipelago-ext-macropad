@@ -41,14 +41,25 @@ pub fn build_calibration_nodes(
     };
     let zero_gaps = active_for_target && state.audit_report.is_some_and(|a| !a.has_gaps());
 
-    let mut children = vec![progress(
+    let mut children = Vec::new();
+    if let Some(dev) = device {
+        children.push(SDUINode::Text(
+            TextNode::new(
+                format!("macropad_cal_keymap_placeholder:{}", dev.id),
+                format!("Calibrate Preview · {}", dev.name),
+            )
+            .style(TextStyle::Secondary),
+        ));
+    }
+
+    children.push(progress(
         "learn_progress",
         &format!("Calibrate · {target_name}"),
         count as f64,
         total_controls as f64,
         prompt_msg,
         if zero_gaps { Tone::Success } else { Tone::Accent },
-    )];
+    ));
 
     if active_for_target {
         if let Some(report) = state.audit_report {

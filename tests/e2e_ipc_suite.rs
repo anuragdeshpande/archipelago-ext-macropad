@@ -385,13 +385,14 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     assert_eq!(ack_wheel_dispatch["payload"]["kind"], "shortcut");
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
-    // 8. Scoped calibration keeps `device_subpanel:xppen-ack05` and `device_calibration:xppen-ack05` intact (never pops Back stack!)
+    // 8. Scoped calibration keeps `device_subpanel:xppen-ack05` and `device_calibration:xppen-ack05` intact AND embeds live 3D calibration keymap
     ipc.send_event("button_clicked", json!({ "action_id": "dev:xppen-ack05:start_learning" }));
     let cal_started = ipc.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane" && f["payload"].to_string().contains("learn_baseline_btn")
     });
     assert!(cal_started["payload"].to_string().contains("device_subpanel:xppen-ack05"));
     assert!(cal_started["payload"].to_string().contains("device_calibration:xppen-ack05"));
+    assert!(cal_started["payload"].to_string().contains("macropad_calibration_keymap:xppen-ack05"));
 
     ipc.send_event("host_ble_event", json!({
         "kind": "input_report",
@@ -410,7 +411,12 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
             "device_key": "ble-ack05-uuid",
             "packet": { "report_id": 2, "payload": [2, 240, b2, b3, 0, 0, 0, 0, 0, 0] }
         }));
-        ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+        let cal_press = ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+        if idx == 0 {
+            let s = cal_press["payload"].to_string();
+            assert!(s.contains("macropad_calibration_keymap:xppen-ack05"));
+            assert!(s.contains("\"is_active\":true"));
+        }
         ipc.send_event("host_ble_event", json!({
             "kind": "input_report",
             "device_key": "ble-ack05-uuid",
@@ -429,6 +435,38 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
         f["method"] == "set_settings_pane" && f["payload"].to_string().contains("learn_start_btn")
     });
     assert!(dir.join("devices").join("xppen-ack05.json").exists());
+
+    // 8b. Floating 3D KeyMap overlay (using active Xcode profile) + nested folder trigger/back
+    ipc.send_event("value_changed", json!({
+        "control_id": "ack05_k2_kind",
+        "action_id": "dev:xppen-ack05:prof:xcode:ctrl:k2:primary_kind",
+        "value": "open_folder"
+    }));
+    ipc.recv_until(timeout, |f| {
+        let s = f["payload"].to_string();
+        f["method"] == "set_settings_pane" && s.contains("macropad_interactive_key_map:xppen-ack05:xcode") && s.contains("folder.fill")
+    });
+
+    ipc.send_event("button_clicked", json!({ "action_id": "overlay_toggle:xppen-ack05" }));
+    let overlay_open = ipc.recv_until(timeout, |f| f["method"] == "set_keymap_overlay");
+    assert_eq!(overlay_open["payload"]["id"], "macropad_overlay:xppen-ack05");
+    assert_eq!(overlay_open["payload"]["subtitle"], "com.apple.dt.Xcode");
+    assert_eq!(overlay_open["payload"]["dismiss_action_id"], "overlay_dismiss:xppen-ack05");
+    assert_eq!(overlay_open["payload"]["can_go_back"], false);
+
+    ipc.send_event("button_clicked", json!({ "action_id": "overlay_trigger:xppen-ack05:k2" }));
+    let overlay_folder = ipc.recv_until(timeout, |f| {
+        f["method"] == "set_keymap_overlay" && f["payload"]["can_go_back"] == json!(true)
+    });
+    assert_eq!(overlay_folder["payload"]["back_action_id"], "overlay_back:xppen-ack05");
+
+    ipc.send_event("button_clicked", json!({ "action_id": "overlay_back:xppen-ack05" }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "set_keymap_overlay" && f["payload"]["can_go_back"] == json!(false)
+    });
+
+    ipc.send_event("button_clicked", json!({ "action_id": "overlay_dismiss:xppen-ack05" }));
+    ipc.recv_until(timeout, |f| f["method"] == "clear_keymap_overlay");
 
     // 9. Clean terminate & verify offline preview retains persisted 90° orientation per device
     assert_eq!(ipc.terminate(), 0);

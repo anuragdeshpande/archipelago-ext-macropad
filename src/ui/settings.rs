@@ -3,7 +3,9 @@ use crate::learning::{CoverageAuditReport, LearningPhase};
 use crate::model::{ControlKind, DeviceConfig, DeviceDefinition, MacroPadConfig};
 use crate::ui::builders::{btn_group, btn_item, disclosure, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
-use crate::ui::keymap::{build_profile_key_map_node, inject_interactive_key_maps};
+use crate::ui::keymap::{
+    build_calibration_key_map_node, build_profile_key_map_node, inject_interactive_key_maps,
+};
 use crate::ui::onboarding::{build_calibration_nodes, OnboardingState};
 use archipelago_sdk::sdui::{
     ButtonNode, ButtonStyle, CalloutNode, ExtensionHeaderNode, LayoutAlignment, LayoutAxis,
@@ -266,12 +268,35 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
     ])
 }
 
-/// Builds the full SDUI v2 Settings payload JSON, embedding `interactive_key_map` inside every profile sub-panel.
+/// Builds the full SDUI v2 Settings payload JSON, embedding `interactive_key_map` inside profile & calibration sub-panels.
 pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
     let mut json = serde_json::to_value(build_settings_pane(state)).unwrap_or(Value::Null);
     if state.config.enabled && !state.entries.is_empty() {
         let mut maps = HashMap::new();
+        let mut cal_maps = HashMap::new();
+        let prompted_ctrl = match state.learning_phase {
+            LearningPhase::AwaitingControl { control_id, .. } => Some(control_id.as_str()),
+            _ => None,
+        };
+        let verified_ctrls: Vec<String> = state
+            .audit_report
+            .map(|r| r.verified_control_ids.clone())
+            .unwrap_or_default();
+
         for entry in state.entries {
+            let active_cal_target = state.onboarding.active
+                && state.onboarding.device_id.as_deref() == Some(entry.definition.id.as_str());
+            cal_maps.insert(
+                entry.definition.id.clone(),
+                build_calibration_key_map_node(
+                    entry.definition,
+                    entry.device_config.orientation_degrees,
+                    entry.active_control_ids,
+                    entry.active_dial_direction,
+                    active_cal_target.then_some(prompted_ctrl).flatten(),
+                    if active_cal_target { &verified_ctrls } else { &[] },
+                ),
+            );
             if !entry.device_config.enabled {
                 continue;
             }
@@ -291,7 +316,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
                 maps.insert(format!("{}:{}", entry.definition.id, profile.id), key_map);
             }
         }
-        inject_interactive_key_maps(&mut json, &maps);
+        inject_interactive_key_maps(&mut json, &maps, &cal_maps);
     }
     json
 }

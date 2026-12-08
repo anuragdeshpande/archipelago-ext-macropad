@@ -11,7 +11,7 @@ use crate::ui::{
     build_low_battery_live_activity,
 };
 use archipelago_sdk::traits::Context;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 impl MacroPadState {
@@ -159,6 +159,7 @@ impl MacroPadState {
             }
             HardwareTransportEvent::DeviceDetached { device_key } => {
                 let had = self.transports.attached_devices().into_iter().find(|d| d.device_key == device_key).map(|d| d.name.clone());
+                let detached_bp_id = self.drivers.get(&device_key).map(|d| d.blueprint().id);
                 self.transports.handle_event(&HardwareTransportEvent::DeviceDetached { device_key: device_key.clone() });
                 let Some(name) = had else {
                     return SyncMask::NONE;
@@ -169,6 +170,14 @@ impl MacroPadState {
                 self.dial_pulse_visible.remove(&device_key);
                 self.low_battery_alerted.remove(&device_key);
                 self.log_trace(format!("DETACH {device_key}"));
+                if let Some(bp_id) = detached_bp_id {
+                    if self.active_overlay_device_id.as_deref() == Some(bp_id.as_str())
+                        && !self.drivers.values().any(|d| d.blueprint().id == bp_id)
+                    {
+                        self.active_overlay_device_id = None;
+                        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                    }
+                }
                 if self.transports.attached_devices().is_empty() {
                     self.scan_status = Some(format!("Disconnected: {name}"));
                 }
@@ -231,6 +240,12 @@ impl MacroPadState {
         if self.onboarding.active
             && matches!(self.learning.phase(), LearningPhase::CapturingBaseline | LearningPhase::AwaitingControl { .. })
         {
+            if let Some(drv) = self.drivers.get_mut(device_key) {
+                let _ = drv.decode_report(report_id, payload);
+                if drv.active_dial_direction().is_some() {
+                    self.dial_pulse_visible.insert(device_key.to_string(), true);
+                }
+            }
             let outcome = self.learning.ingest_frame(report_id, payload);
             self.log_trace(format!("LEARN -> {outcome:?}"));
             if matches!(outcome, LearningFrameOutcome::ReleaseVerified { .. }) {
@@ -281,7 +296,7 @@ impl MacroPadState {
                     }
                 }
             }
-            let m = self.dispatch_outcome(outcome, ctx).await;
+            let m = self.dispatch_outcome_for_device(Some(&bp.id), outcome, ctx).await;
             mask.persist |= m.persist;
             mask.lcd |= m.lcd;
             mask.surfaces |= m.surfaces;
@@ -290,6 +305,15 @@ impl MacroPadState {
     }
 
     pub async fn dispatch_outcome(&mut self, outcome: EngineOutcome, ctx: &Context) -> SyncMask {
+        self.dispatch_outcome_for_device(None, outcome, ctx).await
+    }
+
+    pub async fn dispatch_outcome_for_device(
+        &mut self,
+        dev_id: Option<&str>,
+        outcome: EngineOutcome,
+        ctx: &Context,
+    ) -> SyncMask {
         match outcome {
             EngineOutcome::DispatchAction(action) => {
                 self.log_trace(format!("ACTION {action:?}"));
@@ -313,6 +337,18 @@ impl MacroPadState {
             EngineOutcome::FolderChanged { path } => {
                 self.log_trace(format!("FOLDER -> {path:?}"));
                 SyncMask { persist: false, lcd: true, surfaces: true }
+            }
+            EngineOutcome::ToggleKeyMapOverlay => {
+                if let Some(id) = dev_id {
+                    self.toggle_overlay_for_device(id, ctx).await
+                } else {
+                    SyncMask::NONE
+                }
+            }
+            EngineOutcome::ToggleRadialRing => {
+                self.log_trace("RING toggle_radial_ring");
+                ctx.send_raw_event("toggle_radial_ring", json!({})).await;
+                SyncMask::NONE
             }
         }
     }

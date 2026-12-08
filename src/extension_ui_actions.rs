@@ -31,6 +31,9 @@ impl MacroPadState {
             "enable_toggle" => {
                 if let Some(v) = value.as_bool() {
                     self.config.enabled = v;
+                    if !v && self.active_overlay_device_id.take().is_some() {
+                        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                    }
                     return SyncMask::ALL;
                 }
             }
@@ -75,6 +78,10 @@ impl MacroPadState {
             "toggle_enabled" => {
                 if let Some(v) = value.as_bool() {
                     self.config.ensure_device_config(&dev_def).enabled = v;
+                    if !v && self.active_overlay_device_id.as_deref() == Some(dev_id) {
+                        self.active_overlay_device_id = None;
+                        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                    }
                     return SyncMask::ALL;
                 }
             }
@@ -133,6 +140,9 @@ impl MacroPadState {
     }
 
     pub async fn handle_button_clicked(&mut self, action_id: &str, ctx: &Context) -> SyncMask {
+        if let Some(mask) = self.handle_overlay_button_clicked(action_id, ctx).await {
+            return mask;
+        }
         if let Some((dev_id, sub)) = parse_device_action(action_id) {
             if let Some((prof_id, tail)) = parse_profile_scope(sub) {
                 return self.handle_profile_button(dev_id, prof_id, tail);

@@ -61,8 +61,44 @@ pub struct InteractiveKeyMapPayload {
     pub controls: Vec<InteractiveKeyMapControl>,
 }
 
-/// Builds a generic `interactive_key_map` SDUI v2 JSON node with 3D live press states & tabbed popovers.
-pub fn build_profile_key_map_node(
+fn chassis_style_for(device: &DeviceDefinition) -> &'static str {
+    if device.controls.iter().any(|c| c.has_display_lcd) {
+        "lcd_deck"
+    } else if device.id == "xppen-ack05" {
+        "matte_remote"
+    } else {
+        "generic"
+    }
+}
+
+fn default_geometry(idx: usize, kind: ControlKind) -> crate::model::ControlGeometry {
+    crate::model::ControlGeometry {
+        x: 0.08 + (idx % 5) as f64 * 0.18,
+        y: 0.12 + (idx / 5) as f64 * 0.28,
+        width: 0.14,
+        height: 0.22,
+        shape: match kind {
+            ControlKind::RotaryEncoder => ControlShape::Ring,
+            ControlKind::TouchSurface => ControlShape::Strip,
+            ControlKind::Button => ControlShape::RoundedRect,
+        },
+    }
+}
+
+fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[String]) -> Option<String> {
+    if folder_stack.is_empty() {
+        profile.layers.iter().find(|l| l.id == profile.active_layer_id).map(|l| l.name.clone())
+    } else {
+        let names: Vec<String> = folder_stack
+            .iter()
+            .map(|fid| profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()))
+            .collect();
+        Some(format!("Root / {}", names.join(" / ")))
+    }
+}
+
+/// Shared DRY builder mapping any device + binding slice into `InteractiveKeyMapPayload`.
+fn build_profile_key_map_payload(
     device: &DeviceDefinition,
     profile: &AppProfile,
     folder_stack: &[String],
@@ -72,57 +108,34 @@ pub fn build_profile_key_map_node(
     orientation_degrees: u16,
     show_all_labels: bool,
     hold_threshold_ms: u64,
-) -> Value {
+    include_popover_tabs: bool,
+    action_prefix: &str,
+) -> InteractiveKeyMapPayload {
     let bindings: &[ControlBinding] = active_bindings_for_profile(profile, folder_stack).unwrap_or(&[]);
-    let folder_breadcrumb = if folder_stack.is_empty() {
-        profile
-            .layers
-            .iter()
-            .find(|l| l.id == profile.active_layer_id)
-            .map(|l| l.name.clone())
-    } else {
-        let names: Vec<String> = folder_stack
-            .iter()
-            .map(|fid| profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()))
-            .collect();
-        Some(format!("Root / {}", names.join(" / ")))
-    };
-
     let controls = device
         .controls
         .iter()
         .enumerate()
         .map(|(idx, ctrl)| {
-            let geom = ctrl.geometry.clone().unwrap_or_else(|| crate::model::ControlGeometry {
-                x: 0.08 + (idx % 5) as f64 * 0.18,
-                y: 0.12 + (idx / 5) as f64 * 0.28,
-                width: 0.14,
-                height: 0.22,
-                shape: match ctrl.kind {
-                    ControlKind::RotaryEncoder => ControlShape::Ring,
-                    ControlKind::TouchSurface => ControlShape::Strip,
-                    ControlKind::Button => ControlShape::RoundedRect,
-                },
-            });
+            let geom = ctrl.geometry.clone().unwrap_or_else(|| default_geometry(idx, ctrl.kind));
             let binding = bindings.iter().find(|b| b.control_id == ctrl.id);
             let is_folder = binding.is_some_and(|b| matches!(b.primary_action, ActionKind::OpenFolder { .. }));
             let is_back = binding.is_some_and(|b| matches!(b.primary_action, ActionKind::FolderBack));
             let sublabel = if ctrl.kind == ControlKind::RotaryEncoder {
-                profile
-                    .dial_modes
-                    .iter()
-                    .find(|d| d.id == profile.active_dial_mode_id)
-                    .map(|d| d.name.clone())
+                profile.dial_modes.iter().find(|d| d.id == profile.active_dial_mode_id).map(|d| d.name.clone())
             } else {
                 binding
                     .filter(|b| !matches!(b.primary_action, ActionKind::Disabled) || b.custom_label.is_some())
                     .map(|b| b.custom_label.clone().unwrap_or_else(|| short_action_label(&b.primary_action)))
             };
-            let tabs = build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms);
             let icon_name = if is_folder {
                 Some("folder.fill".into())
             } else if is_back {
                 Some("arrow.uturn.backward".into())
+            } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::ToggleKeyMapOverlay)) {
+                Some("rectangle.on.rectangle".into())
+            } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::ToggleRadialRing)) {
+                Some("circle.hexagongrid.fill".into())
             } else {
                 None
             };
@@ -140,40 +153,157 @@ pub fn build_profile_key_map_node(
                 is_selected: selected_control_id == Some(ctrl.id.as_str()),
                 is_active: active_control_ids.iter().any(|id| id == &ctrl.id),
                 badge: ctrl.has_display_lcd.then(|| "LCD".into()),
-                action_id: Some(format!("dev:{}:select_control:{}", device.id, ctrl.id)),
+                action_id: Some(format!("{action_prefix}:{}", ctrl.id)),
                 icon_name,
                 is_folder,
                 active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
                     .then(|| active_dial_direction.map(str::to_string))
                     .flatten(),
-                popover_title: Some(format!("{} · {}", profile.name, ctrl.label)),
-                popover_tabs: Some(tabs),
+                popover_title: include_popover_tabs.then(|| format!("{} · {}", profile.name, ctrl.label)),
+                popover_tabs: include_popover_tabs
+                    .then(|| build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms)),
             }
         })
         .collect();
 
-    let chassis_style = if device.controls.iter().any(|c| c.has_display_lcd) {
-        "lcd_deck"
-    } else if device.id == "xppen-ack05" {
-        "matte_remote"
-    } else {
-        "generic"
-    };
-
-    let payload = InteractiveKeyMapPayload {
+    InteractiveKeyMapPayload {
         title: Some(device.name.clone()),
-        subtitle: folder_breadcrumb,
-        chassis_style: Some(chassis_style.into()),
+        subtitle: folder_breadcrumb_for(profile, folder_stack),
+        chassis_style: Some(chassis_style_for(device).into()),
         aspect_ratio: if device.id == "xppen-ack05" { 2.1 } else { 1.7 },
         orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
         show_all_labels,
+        controls,
+    }
+}
+
+/// Builds a Settings `interactive_key_map` node with contextual editing popovers.
+pub fn build_profile_key_map_node(
+    device: &DeviceDefinition,
+    profile: &AppProfile,
+    folder_stack: &[String],
+    selected_control_id: Option<&str>,
+    active_control_ids: &[String],
+    active_dial_direction: Option<&str>,
+    orientation_degrees: u16,
+    show_all_labels: bool,
+    hold_threshold_ms: u64,
+) -> Value {
+    let payload = build_profile_key_map_payload(
+        device, profile, folder_stack, selected_control_id, active_control_ids,
+        active_dial_direction, orientation_degrees, show_all_labels, hold_threshold_ms,
+        true, &format!("dev:{}:select_control", device.id),
+    );
+    serde_json::json!({
+        "type": "interactive_key_map",
+        "id": format!("macropad_interactive_key_map:{}:{}", device.id, profile.id),
+        "payload": payload
+    })
+}
+
+/// Builds a live 3D visual model for Calibration showing physical key depression & verification progress.
+pub fn build_calibration_key_map_node(
+    device: &DeviceDefinition,
+    orientation_degrees: u16,
+    active_control_ids: &[String],
+    active_dial_direction: Option<&str>,
+    prompted_control_id: Option<&str>,
+    verified_control_ids: &[String],
+) -> Value {
+    let controls: Vec<InteractiveKeyMapControl> = device
+        .controls
+        .iter()
+        .enumerate()
+        .map(|(idx, ctrl)| {
+            let geom = ctrl.geometry.clone().unwrap_or_else(|| default_geometry(idx, ctrl.kind));
+            let is_verified = verified_control_ids.iter().any(|id| id == &ctrl.id);
+            let is_prompted = prompted_control_id == Some(ctrl.id.as_str());
+            InteractiveKeyMapControl {
+                id: ctrl.id.clone(),
+                label: ctrl.label.clone(),
+                sublabel: if is_verified { Some("✓".into()) } else if is_prompted { Some("Press".into()) } else { None },
+                kind: ctrl.kind,
+                shape: geom.shape,
+                x: geom.x,
+                y: geom.y,
+                width: geom.width,
+                height: geom.height,
+                is_selected: is_prompted || is_verified,
+                is_active: active_control_ids.iter().any(|id| id == &ctrl.id),
+                badge: ctrl.has_display_lcd.then(|| "LCD".into()),
+                action_id: None,
+                icon_name: is_verified.then(|| "checkmark.circle.fill".into()),
+                is_folder: false,
+                active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
+                    .then(|| active_dial_direction.map(str::to_string))
+                    .flatten(),
+                popover_title: None,
+                popover_tabs: None,
+            }
+        })
+        .collect();
+
+    let payload = InteractiveKeyMapPayload {
+        title: Some(format!("{} · Live Test", device.name)),
+        subtitle: Some(if prompted_control_id.is_some() {
+            "Press or rotate highlighted control".into()
+        } else {
+            "Press any physical control to watch it react".into()
+        }),
+        chassis_style: Some(chassis_style_for(device).into()),
+        aspect_ratio: if device.id == "xppen-ack05" { 2.1 } else { 1.7 },
+        orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
+        show_all_labels: true,
         controls,
     };
 
     serde_json::json!({
         "type": "interactive_key_map",
-        "id": format!("macropad_interactive_key_map:{}:{}", device.id, profile.id),
+        "id": format!("macropad_calibration_keymap:{}", device.id),
         "payload": payload
+    })
+}
+
+/// Builds the generic `set_keymap_overlay` payload exposing any device layout as a live interactive screen surface.
+pub fn build_overlay_spec_json(
+    device: &DeviceDefinition,
+    profile: &AppProfile,
+    folder_stack: &[String],
+    active_control_ids: &[String],
+    active_dial_direction: Option<&str>,
+    orientation_degrees: u16,
+    hold_threshold_ms: u64,
+) -> Value {
+    let mut payload = build_profile_key_map_payload(
+        device, profile, folder_stack, None, active_control_ids,
+        active_dial_direction, orientation_degrees, true, hold_threshold_ms,
+        false, &format!("overlay_trigger:{}", device.id),
+    );
+    // Avoid duplicating title/subtitle header inside the overlay canvas itself.
+    payload.title = None;
+    payload.subtitle = None;
+
+    let mut breadcrumb = vec![profile.name.clone()];
+    if folder_stack.is_empty() {
+        if let Some(layer) = profile.layers.iter().find(|l| l.id == profile.active_layer_id) {
+            breadcrumb.push(layer.name.clone());
+        }
+    } else {
+        for fid in folder_stack {
+            breadcrumb.push(profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()));
+        }
+    }
+
+    serde_json::json!({
+        "id": format!("macropad_overlay:{}", device.id),
+        "title": device.name,
+        "subtitle": profile.app_identifier.clone().unwrap_or_else(|| "All Applications".into()),
+        "icon_name": if device.controls.iter().any(|c| c.has_display_lcd) { "square.grid.3x3.fill" } else { "dial.medium.fill" },
+        "breadcrumb": breadcrumb,
+        "can_go_back": !folder_stack.is_empty(),
+        "back_action_id": format!("overlay_back:{}", device.id),
+        "dismiss_action_id": format!("overlay_dismiss:{}", device.id),
+        "key_map": payload
     })
 }
 
@@ -200,15 +330,27 @@ pub fn short_action_label(action: &ActionKind) -> String {
         ActionKind::SwitchDialMode { target_mode_id } => target_mode_id.as_ref().map(|id| format!("Dial {id}")).unwrap_or_else(|| "Dial Mode".into()),
         ActionKind::OpenFolder { name, .. } => name.clone(),
         ActionKind::FolderBack => "Back".into(),
+        ActionKind::ToggleKeyMapOverlay => "Pad Overlay".into(),
+        ActionKind::ToggleRadialRing => "Radial Ring".into(),
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "Unassigned".into(),
     }
 }
 
-/// Replaces `macropad_keymap_placeholder:<device_id>:<profile_id>` nodes across root & nested sub-panels.
-pub fn inject_interactive_key_maps(node: &mut Value, maps: &HashMap<String, Value>) {
+/// Replaces `macropad_keymap_placeholder:<device_id>:<profile_id>` & `macropad_cal_keymap_placeholder:<device_id>`.
+pub fn inject_interactive_key_maps(
+    node: &mut Value,
+    maps: &HashMap<String, Value>,
+    cal_maps: &HashMap<String, Value>,
+) {
     if let Some(id) = node.get("id").and_then(Value::as_str) {
         if let Some(key) = id.strip_prefix("macropad_keymap_placeholder:") {
             if let Some(key_map) = maps.get(key) {
+                *node = key_map.clone();
+                return;
+            }
+        }
+        if let Some(dev_id) = id.strip_prefix("macropad_cal_keymap_placeholder:") {
+            if let Some(key_map) = cal_maps.get(dev_id) {
                 *node = key_map.clone();
                 return;
             }
@@ -217,7 +359,7 @@ pub fn inject_interactive_key_maps(node: &mut Value, maps: &HashMap<String, Valu
     for key in ["children", "destination_nodes"] {
         if let Some(arr) = node.get_mut(key).and_then(Value::as_array_mut) {
             for child in arr {
-                inject_interactive_key_maps(child, maps);
+                inject_interactive_key_maps(child, maps, cal_maps);
             }
         }
     }

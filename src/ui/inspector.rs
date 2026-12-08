@@ -25,6 +25,8 @@ fn action_kind_id(action: &ActionKind) -> &'static str {
         ActionKind::OpenUrl { .. } => "open_url",
         ActionKind::OpenFolder { .. } => "open_folder",
         ActionKind::FolderBack => "folder_back",
+        ActionKind::ToggleKeyMapOverlay => "toggle_overlay",
+        ActionKind::ToggleRadialRing => "toggle_ring",
         ActionKind::Macro { .. } => "macro",
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "disabled",
     }
@@ -49,6 +51,8 @@ fn build_action_config_nodes(
         ("switch_layer", "Cycle Key Bank"),
         ("launch_app", "Launch Application"),
         ("open_url", "Open URL"),
+        ("toggle_overlay", "Toggle On-Screen Pad Overlay"),
+        ("toggle_ring", "Toggle Radial Ring"),
     ];
     if has_rotary {
         kind_list.insert(6, ("switch_dial_mode", "Cycle Dial Mode"));

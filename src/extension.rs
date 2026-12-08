@@ -53,6 +53,7 @@ pub struct MacroPadState {
     pub running_apps: Vec<(String, String)>,
     pub draft_new_profiles: HashMap<String, (String, String)>,
     pub dial_pulse_visible: HashMap<String, bool>,
+    pub active_overlay_device_id: Option<String>,
     pub learning: LearningSession,
     pub onboarding: OnboardingState,
     pub offline_preview: bool,
@@ -84,6 +85,7 @@ impl MacroPadState {
             running_apps: Vec::new(),
             draft_new_profiles: HashMap::new(),
             dial_pulse_visible: HashMap::new(),
+            active_overlay_device_id: None,
             learning: LearningSession::from_blueprint(&blueprint),
             onboarding: OnboardingState::default(),
             offline_preview: false,
@@ -242,6 +244,8 @@ impl MacroPadState {
 
     pub async fn sync_surfaces(&self, ctx: &Context) {
         ctx.send_raw_event("set_settings_pane", self.render_settings_json()).await;
+        self.sync_ring_targets(ctx).await;
+        self.sync_keymap_overlay(ctx).await;
     }
 
     pub async fn send_transport_commands(&self, cmds: &[HardwareTransportCommand], ctx: &Context) {
@@ -304,6 +308,8 @@ impl MacroPadState {
             "switch_dial_mode" => ActionKind::SwitchDialMode { target_mode_id: None },
             "launch_app" => ActionKind::LaunchApp { app_identifier: "com.apple.Terminal".into() },
             "open_url" => ActionKind::OpenUrl { url: "https://archipelago.app".into() },
+            "toggle_overlay" => ActionKind::ToggleKeyMapOverlay,
+            "toggle_ring" => ActionKind::ToggleRadialRing,
             _ => ActionKind::Disabled,
         }
     }
