@@ -90,6 +90,8 @@ fn normalizer_handles_chords_value_buttons_encoders_and_touch() {
         product_id: 0x5678,
         supported_transports: vec![TransportKind::UsbHid],
         supports_orientations: false,
+        physical_width_mm: None,
+        physical_height_mm: None,
         controls: vec![
             ControlDefinition {
                 id: "b1".to_string(),

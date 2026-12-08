@@ -116,6 +116,10 @@ pub struct DeviceDefinition {
     pub supported_transports: Vec<TransportKind>,
     pub controls: Vec<ControlDefinition>,
     pub supports_orientations: bool,
+    #[serde(default)]
+    pub physical_width_mm: Option<f64>,
+    #[serde(default)]
+    pub physical_height_mm: Option<f64>,
 }
 
 impl DeviceDefinition {

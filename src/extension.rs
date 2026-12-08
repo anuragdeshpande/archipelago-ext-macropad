@@ -121,6 +121,8 @@ impl MacroPadState {
             supported_transports: vec![info.transport],
             controls: Vec::new(),
             supports_orientations: false,
+            physical_width_mm: None,
+            physical_height_mm: None,
         }
     }
 

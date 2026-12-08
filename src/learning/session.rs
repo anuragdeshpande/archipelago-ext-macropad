@@ -250,6 +250,8 @@ impl LearningSession {
             supported_transports: if transports.is_empty() { vec![TransportKind::UsbHid] } else { transports },
             controls,
             supports_orientations: false,
+            physical_width_mm: None,
+            physical_height_mm: None,
         }
     }
 }

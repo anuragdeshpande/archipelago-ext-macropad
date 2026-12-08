@@ -452,6 +452,8 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     assert_eq!(overlay_open["payload"]["id"], "macropad_overlay:xppen-ack05");
     assert_eq!(overlay_open["payload"]["subtitle"], "com.apple.dt.Xcode");
     assert_eq!(overlay_open["payload"]["dismiss_action_id"], "overlay_dismiss:xppen-ack05");
+    assert_eq!(overlay_open["payload"]["physical_width_mm"], json!(127.55));
+    assert_eq!(overlay_open["payload"]["physical_height_mm"], json!(70.49));
     assert_eq!(overlay_open["payload"]["can_go_back"], false);
 
     ipc.send_event("button_clicked", json!({ "action_id": "overlay_trigger:xppen-ack05:k2" }));

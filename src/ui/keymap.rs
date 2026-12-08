@@ -303,6 +303,8 @@ pub fn build_overlay_spec_json(
         "can_go_back": !folder_stack.is_empty(),
         "back_action_id": format!("overlay_back:{}", device.id),
         "dismiss_action_id": format!("overlay_dismiss:{}", device.id),
+        "physical_width_mm": device.physical_width_mm,
+        "physical_height_mm": device.physical_height_mm,
         "key_map": payload
     })
 }

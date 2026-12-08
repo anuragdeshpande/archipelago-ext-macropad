@@ -5,7 +5,7 @@ use crate::extension::{MacroPadState, SyncMask};
 use crate::learning::{LearningFrameOutcome, LearningPhase};
 use crate::model::{DeviceConfig, DeviceTelemetry, TransportKind};
 use crate::transport::manager::AttachOutcome;
-use crate::transport::{parse_host_event, HardwareTransportEvent};
+use crate::transport::{parse_host_event, HardwareTransportCommand, HardwareTransportEvent};
 use crate::ui::{
     build_connection_live_activity, build_dial_mode_live_activity, build_layer_live_activity,
     build_low_battery_live_activity,
@@ -107,6 +107,22 @@ impl MacroPadState {
                     }
                     AttachOutcome::Inserted => {}
                 }
+                if let Some(existing_drv) = self.drivers.get(&device.device_key) {
+                    let bp = existing_drv.blueprint();
+                    let dev_cfg = self.config.device_config(&bp.id);
+                    if !device.device_key.starts_with("hid-") && device.transport == TransportKind::BluetoothLe
+                        && !device.service_uuids.is_empty()
+                        && self.config.enabled && dev_cfg.is_none_or(|c| c.enabled)
+                    {
+                        let writes: Vec<_> = existing_drv
+                            .init_commands(&device.device_key, device.transport)
+                            .into_iter()
+                            .filter(|c| !matches!(c, HardwareTransportCommand::ConnectBleDevice { .. }))
+                            .collect();
+                        self.send_transport_commands(&writes, ctx).await;
+                    }
+                    return SyncMask::NONE;
+                }
                 self.log_trace(format!(
                     "ATTACH {} ({:04X}:{:04X}) via {:?}",
                     device.name, device.vendor_id, device.product_id, device.transport
@@ -196,7 +212,12 @@ impl MacroPadState {
                     let bp = drv.blueprint();
                     let dev_cfg = self.config.device_config(&bp.id);
                     if self.config.enabled && dev_cfg.is_none_or(|c| c.enabled) {
-                        self.send_transport_commands(&drv.init_commands(&device_key, TransportKind::BluetoothLe), ctx).await;
+                        let writes: Vec<_> = drv
+                            .init_commands(&device_key, TransportKind::BluetoothLe)
+                            .into_iter()
+                            .filter(|c| !matches!(c, HardwareTransportCommand::ConnectBleDevice { .. }))
+                            .collect();
+                        self.send_transport_commands(&writes, ctx).await;
                     }
                 }
                 SyncMask::NONE

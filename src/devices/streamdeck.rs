@@ -19,7 +19,7 @@ const MK2_PACKET_SIZE: usize = 1024;
 const MK2_HEADER_SIZE: usize = 8;
 
 /// Hardware geometry & protocol layout for a Stream Deck family model.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct StreamDeckModelSpec {
     pub pid: u16,
     pub id: &'static str,
@@ -28,18 +28,22 @@ pub struct StreamDeckModelSpec {
     pub cols: usize,
     pub button_offset: usize,
     pub icon_size_px: u16,
+    pub physical_width_mm: f64,
+    pub physical_height_mm: f64,
 }
 
 pub fn streamdeck_spec_for_pid(pid: u16) -> Option<StreamDeckModelSpec> {
-    let (id, name, rows, cols, button_offset, icon_size_px) = match pid {
-        STREAMDECK_MK2_PID => ("elgato-streamdeck-mk2", "Elgato Stream Deck MK.2", 3, 5, 4, 72),
-        STREAMDECK_V2_PID => ("elgato-streamdeck-v2", "Elgato Stream Deck (v2)", 3, 5, 4, 72),
-        STREAMDECK_MINI_PID => ("elgato-streamdeck-mini", "Elgato Stream Deck Mini", 2, 3, 1, 80),
-        STREAMDECK_XL_PID | STREAMDECK_XL_V2_PID => ("elgato-streamdeck-xl", "Elgato Stream Deck XL", 4, 8, 4, 96),
-        STREAMDECK_PLUS_PID => ("elgato-streamdeck-plus", "Elgato Stream Deck +", 2, 4, 4, 120),
+    let (id, name, rows, cols, button_offset, icon_size_px, physical_width_mm, physical_height_mm) = match pid {
+        STREAMDECK_MK2_PID => ("elgato-streamdeck-mk2", "Elgato Stream Deck MK.2", 3, 5, 4, 72, 118.0, 84.0),
+        STREAMDECK_V2_PID => ("elgato-streamdeck-v2", "Elgato Stream Deck (v2)", 3, 5, 4, 72, 118.0, 84.0),
+        STREAMDECK_MINI_PID => ("elgato-streamdeck-mini", "Elgato Stream Deck Mini", 2, 3, 1, 80, 84.0, 60.0),
+        STREAMDECK_XL_PID | STREAMDECK_XL_V2_PID => ("elgato-streamdeck-xl", "Elgato Stream Deck XL", 4, 8, 4, 96, 182.0, 112.0),
+        STREAMDECK_PLUS_PID => ("elgato-streamdeck-plus", "Elgato Stream Deck +", 2, 4, 4, 120, 140.0, 138.0),
         _ => return None,
     };
-    Some(StreamDeckModelSpec { pid, id, name, rows, cols, button_offset, icon_size_px })
+    Some(StreamDeckModelSpec {
+        pid, id, name, rows, cols, button_offset, icon_size_px, physical_width_mm, physical_height_mm,
+    })
 }
 
 /// Builds a `DeviceDefinition` blueprint for any supported Stream Deck family PID.
@@ -82,6 +86,8 @@ pub fn streamdeck_blueprint_for(spec: StreamDeckModelSpec) -> DeviceDefinition {
         supported_transports: vec![TransportKind::UsbHid],
         controls,
         supports_orientations: false,
+        physical_width_mm: Some(spec.physical_width_mm),
+        physical_height_mm: Some(spec.physical_height_mm),
     }
 }
 

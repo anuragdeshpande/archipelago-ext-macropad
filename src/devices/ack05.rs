@@ -82,6 +82,8 @@ pub fn ack05_blueprint() -> DeviceDefinition {
         ],
         controls,
         supports_orientations: true,
+        physical_width_mm: Some(127.55),
+        physical_height_mm: Some(70.49),
     }
 }
 
