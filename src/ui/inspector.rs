@@ -1,6 +1,6 @@
 use crate::model::{
-    ActionKind, AppProfile, ControlBinding, ControlDefinition, ControlKind, DeviceDefinition,
-    DialModeDefinition, MediaCommand, MouseOperation, SystemOperation,
+    ActionKind, ControlBinding, DockWidgetKeyDescriptor, DockWidgetTabDescriptor, MediaCommand,
+    MouseOperation, SystemOperation,
 };
 use crate::ui::builders::{btn_item, opt, picker, text_input};
 use crate::ui::keymap::{short_action_label, InteractiveKeyMapPopoverTab};
@@ -27,6 +27,7 @@ fn action_kind_id(action: &ActionKind) -> &'static str {
         ActionKind::ToggleKeyMapOverlay => "toggle_overlay",
         ActionKind::ToggleRadialRing => "toggle_ring",
         ActionKind::Macro { .. } => "macro",
+        ActionKind::DockWidget { .. } => "dock_widget",
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "disabled",
     }
 }
@@ -40,6 +41,7 @@ fn build_action_config_nodes(
     action: &ActionKind,
     include_folder_actions: bool,
     has_rotary: bool,
+    dock_catalog: &[DockWidgetKeyDescriptor],
 ) -> Vec<SDUINode> {
     let mut kind_list = vec![
         ("disabled", "Unassigned"),
@@ -47,6 +49,7 @@ fn build_action_config_nodes(
         ("media", "Media & Volume"),
         ("mouse", "Mouse Action"),
         ("system", "System Action"),
+        ("dock_widget", "Dock Widget / Tab"),
         ("launch_app", "Launch Application"),
         ("open_url", "Open URL"),
         ("toggle_overlay", "Toggle On-Screen Pad Overlay"),
@@ -206,6 +209,50 @@ fn build_action_config_nodes(
                 .style(ButtonStyle::Prominent),
             ));
         }
+        ActionKind::DockWidget { widget_id, tab_id } => {
+            let widget_opts: Vec<_> = dock_catalog
+                .iter()
+                .map(|w| opt(&w.widget_id, &w.title, None, w.symbol_name.as_deref(), false))
+                .collect();
+            let current_widget_id = if dock_catalog.iter().any(|w| &w.widget_id == widget_id) {
+                widget_id.as_str()
+            } else {
+                dock_catalog.first().map(|w| w.widget_id.as_str()).unwrap_or(widget_id.as_str())
+            };
+            nodes.push(picker(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_dock_widget_picker")),
+                "Dock Widget",
+                None,
+                Some("dock.rectangle"),
+                current_widget_id,
+                widget_opts,
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_dock_widget")),
+                None,
+            ));
+
+            if let Some(widget_desc) = dock_catalog.iter().find(|w| w.widget_id == current_widget_id) {
+                if !widget_desc.tabs.is_empty() {
+                    let tab_title = |t: &DockWidgetTabDescriptor| {
+                        if t.parent_tab_id.is_some() { format!("Sub: {}", t.title) } else { t.title.clone() }
+                    };
+                    let mut tab_opts = vec![opt("", "Widget Default", Some("Open default view".into()), None, false)];
+                    tab_opts.extend(widget_desc.tabs.iter().map(|t| {
+                        opt(&t.id, tab_title(t), t.subtitle.clone(), t.symbol_name.as_deref(), false)
+                    }));
+                    let current_tab = tab_id.as_deref().unwrap_or("");
+                    nodes.push(picker(
+                        &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_dock_tab_picker")),
+                        "Tab / Sub-Tab",
+                        None,
+                        Some("square.split.2x1"),
+                        current_tab,
+                        tab_opts,
+                        &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_dock_tab")),
+                        None,
+                    ));
+                }
+            }
+        }
         _ => {}
     }
 
@@ -214,19 +261,20 @@ fn build_action_config_nodes(
 
 /// Builds the non-dismissable contextual tabbed popover tabs for a single physical control.
 pub fn build_control_popover_tabs(
-    device: &DeviceDefinition,
-    profile: &AppProfile,
-    ctrl: &ControlDefinition,
+    device: &crate::model::DeviceDefinition,
+    profile: &crate::model::AppProfile,
+    ctrl: &crate::model::ControlDefinition,
     binding: Option<&ControlBinding>,
     hold_threshold_ms: u64,
+    dock_catalog: &[DockWidgetKeyDescriptor],
 ) -> Vec<InteractiveKeyMapPopoverTab> {
     let dev_id = &device.id;
     let prof_id = &profile.id;
-    let has_rotary = device.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder);
+    let has_rotary = device.controls.iter().any(|c| c.kind == crate::model::ControlKind::RotaryEncoder);
     let allow_folders = device.controls.len() > 2;
 
-    if ctrl.kind == ControlKind::RotaryEncoder {
-        let mode: Option<&DialModeDefinition> = profile
+    if ctrl.kind == crate::model::ControlKind::RotaryEncoder {
+        let mode = profile
             .dial_modes
             .iter()
             .find(|d| d.id == profile.active_dial_mode_id)
@@ -247,8 +295,8 @@ pub fn build_control_popover_tabs(
             None,
         )];
         if let Some(m) = mode {
-            dial_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "dial_cw", "Clockwise (CW)", &m.clockwise_action, false, false));
-            dial_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "dial_ccw", "Counter-Clockwise (CCW)", &m.counter_clockwise_action, false, false));
+            dial_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "dial_cw", "Clockwise (CW)", &m.clockwise_action, false, false, dock_catalog));
+            dial_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "dial_ccw", "Counter-Clockwise (CCW)", &m.counter_clockwise_action, false, false, dock_catalog));
         }
         return vec![InteractiveKeyMapPopoverTab {
             id: "dial".into(),
@@ -271,7 +319,7 @@ pub fn build_control_popover_tabs(
         &pscope(dev_id, prof_id, &ctrl.id, "label"),
         true,
     )];
-    single_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "primary", "Single Press Action", primary, allow_folders, has_rotary));
+    single_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "primary", "Single Press Action", primary, allow_folders, has_rotary, dock_catalog));
     if !matches!(primary, ActionKind::Disabled) {
         single_nodes.push(SDUINode::ButtonGroup(ButtonGroupNode {
             id: pscope(dev_id, prof_id, &ctrl.id, "clear_btn_group"),
@@ -281,7 +329,7 @@ pub fn build_control_popover_tabs(
         }));
     }
 
-    let mut dual_nodes = build_action_config_nodes(dev_id, prof_id, &ctrl.id, "hold", "Hold Action", hold_action, false, has_rotary);
+    let mut dual_nodes = build_action_config_nodes(dev_id, prof_id, &ctrl.id, "hold", "Hold Action", hold_action, false, has_rotary, dock_catalog);
     dual_nodes.push(SDUINode::Stepper(StepperNode {
         id: pscope(dev_id, prof_id, &ctrl.id, "hold_threshold_stepper"),
         label: "Hold Threshold".into(),

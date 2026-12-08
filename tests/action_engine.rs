@@ -326,3 +326,60 @@ fn toggle_overlay_and_ring_actions_work_via_button_and_touch_tap() {
     let tap = engine.handle_event(&NormalizedInputEvent::TouchTap { control_id: "dial_press".into() }, 800, true, 350, &mut dev_cfg);
     assert_eq!(tap, vec![EngineOutcome::ToggleKeyMapOverlay]);
 }
+
+#[test]
+fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
+    use archipelago_macropad::engine::action_to_ipc;
+    use archipelago_macropad::extension::MacroPadState;
+    use archipelago_macropad::storage::ConfigStore;
+    use serde_json::json;
+
+    let action = ActionKind::DockWidget {
+        widget_id: "archipelago.perfMonitor".into(),
+        tab_id: Some("cpu".into()),
+    };
+    let json_val = serde_json::to_value(&action).expect("serialize");
+    let decoded: ActionKind = serde_json::from_value(json_val).expect("deserialize");
+    assert_eq!(decoded, action);
+
+    let (method, payload) = action_to_ipc(&action).expect("ipc");
+    assert_eq!(method, "trigger_dock_widget_key");
+    assert_eq!(payload["widget_id"], "archipelago.perfMonitor");
+    assert_eq!(payload["tab_id"], "cpu");
+    assert_eq!(payload["prefer_cursor_display"], true);
+
+    let bp = streamdeck_mk2_blueprint();
+    let dir = std::env::temp_dir().join(format!("macropad-dock-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut state = MacroPadState::new(ConfigStore::with_dir(&dir));
+    {
+        let dev_cfg = state.config.ensure_device_config(&bp);
+        dev_cfg.profiles[0].bindings.push(ControlBinding {
+            control_id: "k2".into(),
+            custom_label: Some("CPU".into()),
+            primary_action: action,
+            hold_action: None,
+        });
+    }
+    let subs = state.collect_dock_widget_subscription_keys();
+    assert_eq!(subs.len(), 1);
+    assert_eq!(subs[0]["widget_id"], "archipelago.perfMonitor");
+    assert_eq!(subs[0]["tab_id"], "cpu");
+
+    let mask = state.handle_dock_widget_previews_event(&json!({
+        "previews": [{
+            "widget_id": "archipelago.perfMonitor",
+            "tab_id": "cpu",
+            "title": "CPU",
+            "value_text": "38%",
+            "is_expanded": true,
+            "is_active_tab": true
+        }]
+    }));
+    assert!(mask.lcd);
+    assert_eq!(
+        state.dock_widget_previews.get(&("archipelago.perfMonitor".into(), Some("cpu".into()))).unwrap().value_text,
+        "38%"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

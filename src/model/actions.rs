@@ -61,6 +61,11 @@ pub enum ActionKind {
     ToggleKeyMapOverlay,
     ToggleRadialRing,
     ToggleCheatSheet,
+    DockWidget {
+        widget_id: String,
+        #[serde(default)]
+        tab_id: Option<String>,
+    },
     Disabled,
 }
 

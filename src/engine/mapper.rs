@@ -250,6 +250,14 @@ pub fn action_to_ipc(action: &ActionKind) -> Option<(&'static str, Value)> {
         },
         ActionKind::LaunchApp { app_identifier } => ("launch_app", json!({ "app_identifier": app_identifier })),
         ActionKind::OpenUrl { url } => ("open_external_url", json!({ "url": url })),
+        ActionKind::DockWidget { widget_id, tab_id } => (
+            "trigger_dock_widget_key",
+            json!({
+                "widget_id": widget_id,
+                "tab_id": tab_id,
+                "prefer_cursor_display": true
+            }),
+        ),
         ActionKind::SwitchDialMode { .. }
         | ActionKind::OpenFolder { .. }
         | ActionKind::FolderBack

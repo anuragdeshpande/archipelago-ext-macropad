@@ -77,7 +77,14 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
                                     }
                                 }
                                 let method = msg.method.unwrap_or_default();
-                                let event = if matches!(method.as_str(), "host_hid_event" | "host_ble_event" | "host_frontmost_app_changed") {
+                                let event = if matches!(
+                                    method.as_str(),
+                                    "host_hid_event"
+                                        | "host_ble_event"
+                                        | "host_frontmost_app_changed"
+                                        | "host_dock_widgets_catalog"
+                                        | "host_dock_widget_previews"
+                                ) {
                                     ExtensionEvent::Custom { event_name: method, payload }
                                 } else {
                                     serde_json::from_value::<ExtensionEvent>(payload.clone())

@@ -7,8 +7,9 @@ use crate::extension_profile_actions::{parse_ctrl_scope, parse_profile_scope};
 use crate::extension_ui_actions::parse_device_action;
 use crate::learning::LearningSession;
 use crate::model::{
-    ActionKind, DeviceConfig, DeviceDefinition, DeviceTelemetry, MacroPadConfig, MediaCommand,
-    MouseOperation, SystemOperation, TransportKind,
+    default_dock_widget_catalog, preview_cache_key, ActionKind, DeviceConfig, DeviceDefinition,
+    DeviceTelemetry, DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot, MacroPadConfig,
+    MediaCommand, MouseOperation, SystemOperation, TransportKind,
 };
 use crate::storage::ConfigStore;
 use crate::transport::{command_to_ipc, HardwareDeviceInfo, HardwareTransportCommand, HidDeviceFilter, TransportManager};
@@ -61,6 +62,9 @@ pub struct MacroPadState {
     pub diagnostics_logs: Vec<String>,
     pub exported_json_preview: Option<String>,
     pub low_battery_alerted: HashSet<String>,
+    pub dock_widget_catalog: Vec<DockWidgetKeyDescriptor>,
+    pub dock_widget_previews: HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    pub last_lcd_frames: HashMap<(String, usize), Vec<u8>>,
 }
 
 impl MacroPadState {
@@ -93,6 +97,9 @@ impl MacroPadState {
             diagnostics_logs: Vec::new(),
             exported_json_preview: None,
             low_battery_alerted: HashSet::new(),
+            dock_widget_catalog: default_dock_widget_catalog(),
+            dock_widget_previews: HashMap::new(),
+            last_lcd_frames: HashMap::new(),
         }
     }
 
@@ -243,6 +250,8 @@ impl MacroPadState {
             exported_json_preview: self.exported_json_preview.as_deref(),
             running_apps: &self.running_apps,
             folder_stacks: &self.editor_folder_stacks,
+            dock_catalog: &self.dock_widget_catalog,
+            dock_previews: &self.dock_widget_previews,
         })
     }
 
@@ -262,8 +271,75 @@ impl MacroPadState {
         }
     }
 
+    pub fn collect_dock_widget_subscription_keys(&self) -> Vec<Value> {
+        let mut seen: HashSet<(String, Option<String>)> = HashSet::new();
+        let mut keys = Vec::new();
+        let mut record_action = |action: &ActionKind| {
+            if let ActionKind::DockWidget { widget_id, tab_id } = action {
+                let k = preview_cache_key(widget_id, tab_id.as_deref());
+                if seen.insert(k.clone()) {
+                    keys.push(json!({ "widget_id": k.0, "tab_id": k.1 }));
+                }
+            }
+        };
+        for dev in self.config.devices.values().filter(|d| d.enabled) {
+            for prof in &dev.profiles {
+                for b in &prof.bindings {
+                    record_action(&b.primary_action);
+                    if let Some(ref h) = b.hold_action { record_action(h); }
+                }
+                for folder in prof.folders.values() {
+                    for b in &folder.bindings {
+                        record_action(&b.primary_action);
+                        if let Some(ref h) = b.hold_action { record_action(h); }
+                    }
+                }
+            }
+        }
+        keys
+    }
+
+    pub async fn sync_dock_widget_subscriptions(&self, ctx: &Context) {
+        let keys = self.collect_dock_widget_subscription_keys();
+        ctx.send_raw_event(
+            "subscribe_dock_widget_keys",
+            json!({ "keys": keys, "preview_size_px": 72 }),
+        )
+        .await;
+    }
+
+    pub fn handle_dock_widgets_catalog_event(&mut self, payload: &Value) -> SyncMask {
+        let Some(raw) = payload.get("widgets") else { return SyncMask::NONE; };
+        if let Ok(items) = serde_json::from_value::<Vec<DockWidgetKeyDescriptor>>(raw.clone()) {
+            if !items.is_empty() {
+                self.dock_widget_catalog = items;
+                return SyncMask::SURFACES;
+            }
+        }
+        SyncMask::NONE
+    }
+
+    pub fn handle_dock_widget_previews_event(&mut self, payload: &Value) -> SyncMask {
+        let Some(raw) = payload.get("previews") else { return SyncMask::NONE; };
+        let Ok(items) = serde_json::from_value::<Vec<DockWidgetKeyTileSnapshot>>(raw.clone()) else {
+            return SyncMask::NONE;
+        };
+        for item in items {
+            let key = preview_cache_key(&item.widget_id, item.tab_id.as_deref());
+            self.dock_widget_previews.insert(key, item);
+        }
+        SyncMask {
+            persist: false,
+            lcd: true,
+            surfaces: self.active_overlay_device_id.is_some(),
+        }
+    }
+
     pub async fn reconcile(&mut self, mask: SyncMask, ctx: &Context) {
-        if mask.persist { self.persist_config(); }
+        if mask.persist {
+            self.persist_config();
+            self.sync_dock_widget_subscriptions(ctx).await;
+        }
         if mask.lcd { self.sync_device_lcd_layer(ctx).await; }
         if mask.surfaces { self.sync_surfaces(ctx).await; }
     }
@@ -316,6 +392,10 @@ impl MacroPadState {
             "open_url" => ActionKind::OpenUrl { url: "https://archipelago.app".into() },
             "toggle_overlay" => ActionKind::ToggleKeyMapOverlay,
             "toggle_ring" => ActionKind::ToggleRadialRing,
+            "dock_widget" => ActionKind::DockWidget {
+                widget_id: "archipelago.perfMonitor".into(),
+                tab_id: Some("cpu".into()),
+            },
             _ => ActionKind::Disabled,
         }
     }
@@ -373,9 +453,11 @@ impl ArchipelagoExtension for MacroPadExtension {
             HardwareTransportCommand::RescanDevices,
         ];
         self.state.send_transport_commands(&cmds, ctx).await;
-        ctx.send_raw_event("subscribe_host_events", json!({ "events": ["frontmost_app"] })).await;
+        ctx.send_raw_event("subscribe_host_events", json!({ "events": ["frontmost_app", "dock_widgets"] })).await;
         ctx.send_raw_event("desktop_query_running_apps", json!({ "request_id": "init-apps" })).await;
+        self.state.sync_dock_widget_subscriptions(ctx).await;
         self.state.sync_surfaces(ctx).await;
+        self.state.sync_device_lcd_layer(ctx).await;
     }
 
     async fn on_event(&mut self, event: ExtensionEvent, ctx: &mut Context) {
@@ -399,6 +481,8 @@ impl ArchipelagoExtension for MacroPadExtension {
                     self.state.handle_frontmost_app_changed(bundle_id, app_name)
                 }
                 "host_desktop_response" => self.state.handle_desktop_response(&payload),
+                "host_dock_widgets_catalog" => self.state.handle_dock_widgets_catalog_event(&payload),
+                "host_dock_widget_previews" => self.state.handle_dock_widget_previews_event(&payload),
                 "__poll_tick" => self.state.poll_runtime_tick(ctx).await,
                 _ => SyncMask::NONE,
             },

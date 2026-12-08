@@ -69,6 +69,113 @@ pub fn render_key_tile_with_glyph(
         }
     }
 
+    rotate_and_encode_jpeg(&rgb, size)
+}
+
+/// Decodes standard Base64 ASCII into raw bytes.
+pub fn decode_base64(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        }
+    }
+    let clean: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if clean.len() % 4 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity((clean.len() / 4) * 3);
+    for chunk in clean.chunks_exact(4) {
+        let pad = (chunk[2] == b'=') as usize + (chunk[3] == b'=') as usize;
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = if chunk[2] == b'=' { 0 } else { val(chunk[2])? };
+        let d = if chunk[3] == b'=' { 0 } else { val(chunk[3])? };
+        let n = ((a as u32) << 18) | ((b as u32) << 12) | ((c as u32) << 6) | (d as u32);
+        out.push(((n >> 16) & 0xFF) as u8);
+        if pad < 2 {
+            out.push(((n >> 8) & 0xFF) as u8);
+        }
+        if pad < 1 {
+            out.push((n & 0xFF) as u8);
+        }
+    }
+    Some(out)
+}
+
+/// Rotates an RGB24 buffer 180° for Stream Deck hardware orientation and encodes Baseline YCbCr JPEG.
+pub fn encode_rgb_tile_jpeg(size_px: u16, rgb: &[u8]) -> Option<Vec<u8>> {
+    let size = usize::from(size_px.max(32));
+    if rgb.len() != size * size * 3 {
+        return None;
+    }
+    Some(rotate_and_encode_jpeg(rgb, size))
+}
+
+/// Cross-platform fallback LCD tile rendering Dock Widget title, live value, and sparkline.
+pub fn render_dock_widget_fallback_jpeg(
+    size_px: u16,
+    title: &str,
+    value_text: &str,
+    sparkline: &[f64],
+    accent_rgb: [u8; 3],
+    is_active: bool,
+) -> Vec<u8> {
+    let size = usize::from(size_px.max(32));
+    let mut rgb = vec![0u8; size * size * 3];
+    let bg = [0x12u8, 0x15, 0x1C];
+    let border = if is_active { accent_rgb } else { [0x2C, 0x31, 0x3C] };
+    for y in 0..size {
+        for x in 0..size {
+            let is_rim = x == 0 || y == 0 || x + 1 == size || y + 1 == size
+                || (is_active && (x == 1 || y == 1 || x + 2 == size || y + 2 == size));
+            let c = if is_rim { border } else { bg };
+            let i = (y * size + x) * 3;
+            rgb[i..i + 3].copy_from_slice(&c);
+        }
+    }
+    if sparkline.len() >= 2 {
+        let base_y = size.saturating_sub(6);
+        let graph_h = size / 3;
+        for px in 4..size.saturating_sub(4) {
+            let t = (px - 4) as f64 / (size.saturating_sub(9).max(1)) as f64;
+            let idx = ((t * (sparkline.len() - 1) as f64).round() as usize).min(sparkline.len() - 1);
+            let h = ((sparkline[idx].clamp(0.0, 1.0)) * graph_h as f64).round() as usize;
+            let top_y = base_y.saturating_sub(h);
+            for py in top_y..=base_y {
+                let i = (py * size + px) * 3;
+                rgb[i] = ((rgb[i] as u16 * 2 + accent_rgb[0] as u16) / 3) as u8;
+                rgb[i + 1] = ((rgb[i + 1] as u16 * 2 + accent_rgb[1] as u16) / 3) as u8;
+                rgb[i + 2] = ((rgb[i + 2] as u16 * 2 + accent_rgb[2] as u16) / 3) as u8;
+            }
+            let si = (top_y * size + px) * 3;
+            rgb[si..si + 3].copy_from_slice(&accent_rgb);
+        }
+    }
+    let short_title: String = title.chars().take(8).collect();
+    draw_centered_text(&mut rgb, size, 8, &short_title, accent_rgb, 1);
+    let hero: String = if value_text.trim().is_empty() { "OPEN".into() } else { value_text.trim().chars().take(7).collect() };
+    let hero_scale = if hero.len() * 12 <= size.saturating_sub(8) { 2 } else { 1 };
+    draw_centered_text(&mut rgb, size, size / 2 - (4 * hero_scale), &hero, [0xF5, 0xF7, 0xFA], hero_scale);
+    rotate_and_encode_jpeg(&rgb, size)
+}
+
+pub fn parse_hex_rgb(hex: Option<&str>) -> Option<[u8; 3]> {
+    let cleaned = hex?.trim().trim_start_matches('#');
+    if cleaned.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&cleaned[0..2], 16).ok()?;
+    let g = u8::from_str_radix(&cleaned[2..4], 16).ok()?;
+    let b = u8::from_str_radix(&cleaned[4..6], 16).ok()?;
+    Some([r, g, b])
+}
+
+fn rotate_and_encode_jpeg(rgb: &[u8], size: usize) -> Vec<u8> {
     // Stream Deck MK.2/v2/XL/Plus LCD panels are mounted upside-down; rotate 180° before JPEG encoding.
     let mut rotated = vec![0u8; rgb.len()];
     for y in 0..size {

@@ -1,5 +1,8 @@
-use crate::model::{ControlBinding, DeviceDefinition, NormalizedInputEvent, TransportKind};
+use crate::model::{
+    ControlBinding, DeviceDefinition, DockWidgetKeyTileSnapshot, NormalizedInputEvent, TransportKind,
+};
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand};
+use std::collections::HashMap;
 
 /// Output produced by decoding a raw HID/BLE packet in a `DeviceDriver`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -59,6 +62,26 @@ pub trait DeviceDriver: Send + Sync {
         _device_key: &str,
         _bindings: &[ControlBinding],
         _device: &DeviceDefinition,
+    ) -> Vec<HardwareTransportCommand> {
+        Vec::new()
+    }
+
+    /// Renders `(slot_index, jpeg_bytes)` per LCD key using optional live Dock Widget previews.
+    fn render_lcd_jpegs(
+        &self,
+        _bindings: &[ControlBinding],
+        _device: &DeviceDefinition,
+        _previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    ) -> Vec<(usize, Vec<u8>)> {
+        Vec::new()
+    }
+
+    /// Packetizes a single LCD slot's JPEG bytes into transport HID output commands.
+    fn encode_lcd_slot_commands(
+        &self,
+        _device_key: &str,
+        _slot_idx: usize,
+        _jpeg: &[u8],
     ) -> Vec<HardwareTransportCommand> {
         Vec::new()
     }

@@ -82,6 +82,8 @@ impl MacroPadState {
             dial_degrees,
             self.config.hold_threshold_ms,
             &self.config.overlay_popover_edge,
+            &self.dock_widget_catalog,
+            &self.dock_widget_previews,
         );
         ctx.send_raw_event("set_keymap_overlay", spec).await;
     }

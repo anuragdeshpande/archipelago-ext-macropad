@@ -188,4 +188,47 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
     // Sibling models
     assert_eq!(StreamDeckDriver::for_pid(STREAMDECK_MINI_PID).unwrap().blueprint().controls.len(), 6);
     assert_eq!(StreamDeckDriver::for_pid(STREAMDECK_XL_PID).unwrap().blueprint().controls.len(), 32);
+
+    // 5. Live Dock Widget preview tiles encode baseline JPEGs (host RGB buffer + sparkline fallback)
+    use archipelago_macropad::devices::streamdeck_render::{decode_base64, encode_rgb_tile_jpeg};
+    use archipelago_macropad::model::DockWidgetKeyTileSnapshot;
+    use std::collections::HashMap;
+
+    let raw_rgb = vec![0x42u8; 72 * 72 * 3];
+    let rgb_jpeg = encode_rgb_tile_jpeg(72, &raw_rgb).expect("rgb jpeg");
+    assert!(rgb_jpeg.starts_with(&[0xFF, 0xD8]) && rgb_jpeg.ends_with(&[0xFF, 0xD9]));
+    assert!(has_jpeg_marker(&rgb_jpeg, 0xC0));
+    assert!(decode_base64("AQID").is_some_and(|b| b == [1, 2, 3]));
+
+    let mut previews = HashMap::new();
+    previews.insert(
+        ("archipelago.perfMonitor".into(), Some("ram".into())),
+        DockWidgetKeyTileSnapshot {
+            widget_id: "archipelago.perfMonitor".into(),
+            tab_id: Some("ram".into()),
+            title: "RAM".into(),
+            value_text: "14.2G".into(),
+            subtitle: Some("62%".into()),
+            metric_fraction: Some(0.62),
+            sparkline: Some(vec![0.2, 0.4, 0.62]),
+            accent_hex: Some("#A855F7".into()),
+            symbol_name: Some("memorychip".into()),
+            is_expanded: true,
+            is_active_tab: true,
+            preview_size_px: Some(72),
+            preview_rgb_b64: None,
+        },
+    );
+    let dock_bindings = vec![ControlBinding {
+        control_id: "k3".into(),
+        custom_label: Some("RAM".into()),
+        primary_action: ActionKind::DockWidget {
+            widget_id: "archipelago.perfMonitor".into(),
+            tab_id: Some("ram".into()),
+        },
+        hold_action: None,
+    }];
+    let slots = mk2.render_lcd_jpegs(&dock_bindings, &streamdeck_mk2_blueprint(), &previews);
+    assert_eq!(slots.len(), 15);
+    assert!(slots[2].1.starts_with(&[0xFF, 0xD8]) && has_jpeg_marker(&slots[2].1, 0xC0));
 }

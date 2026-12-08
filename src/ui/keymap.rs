@@ -1,6 +1,7 @@
 use crate::engine::active_bindings_for_profile;
 use crate::model::{
-    ActionKind, AppProfile, ControlBinding, ControlKind, ControlShape, DeviceDefinition,
+    preview_cache_key, ActionKind, AppProfile, ControlBinding, ControlKind, ControlShape,
+    DeviceDefinition, DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot,
 };
 use crate::ui::inspector::build_control_popover_tabs;
 use archipelago_sdk::sdui::SDUINode;
@@ -115,6 +116,8 @@ fn build_profile_key_map_payload(
     hold_threshold_ms: u64,
     include_popover_tabs: bool,
     action_prefix: &str,
+    dock_catalog: &[DockWidgetKeyDescriptor],
+    dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> InteractiveKeyMapPayload {
     let bindings: &[ControlBinding] = active_bindings_for_profile(profile, folder_stack).unwrap_or(&[]);
     let controls = device
@@ -126,8 +129,21 @@ fn build_profile_key_map_payload(
             let binding = bindings.iter().find(|b| b.control_id == ctrl.id);
             let is_folder = binding.is_some_and(|b| matches!(b.primary_action, ActionKind::OpenFolder { .. }));
             let is_back = binding.is_some_and(|b| matches!(b.primary_action, ActionKind::FolderBack));
+            let dock_preview = binding.and_then(|b| match &b.primary_action {
+                ActionKind::DockWidget { widget_id, tab_id } => {
+                    dock_previews.get(&preview_cache_key(widget_id, tab_id.as_deref()))
+                }
+                _ => None,
+            });
             let sublabel = if ctrl.kind == ControlKind::RotaryEncoder {
                 profile.dial_modes.iter().find(|d| d.id == profile.active_dial_mode_id).map(|d| d.name.clone())
+            } else if let Some(preview) = dock_preview {
+                let prefix = binding.and_then(|b| b.custom_label.clone()).unwrap_or_else(|| preview.title.clone());
+                if preview.value_text.is_empty() {
+                    Some(prefix)
+                } else {
+                    Some(format!("{prefix} {}", preview.value_text))
+                }
             } else {
                 binding
                     .filter(|b| !matches!(b.primary_action, ActionKind::Disabled) || b.custom_label.is_some())
@@ -137,6 +153,10 @@ fn build_profile_key_map_payload(
                 Some("folder.fill".into())
             } else if is_back {
                 Some("arrow.uturn.backward".into())
+            } else if let Some(preview) = dock_preview {
+                preview.symbol_name.clone().or_else(|| Some("dock.rectangle".into()))
+            } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::DockWidget { .. })) {
+                Some("dock.rectangle".into())
             } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::ToggleKeyMapOverlay)) {
                 Some("rectangle.on.rectangle".into())
             } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::ToggleRadialRing)) {
@@ -145,6 +165,7 @@ fn build_profile_key_map_payload(
                 None
             };
 
+            let is_physically_active = active_control_ids.iter().any(|id| id == &ctrl.id);
             InteractiveKeyMapControl {
                 id: ctrl.id.clone(),
                 label: ctrl.label.clone(),
@@ -155,8 +176,9 @@ fn build_profile_key_map_payload(
                 y: geom.y,
                 width: geom.width,
                 height: geom.height,
-                is_selected: selected_control_id == Some(ctrl.id.as_str()),
-                is_active: active_control_ids.iter().any(|id| id == &ctrl.id),
+                is_selected: selected_control_id == Some(ctrl.id.as_str())
+                    || dock_preview.is_some_and(|p| p.is_expanded && p.is_active_tab),
+                is_active: is_physically_active,
                 badge: ctrl.has_display_lcd.then(|| "LCD".into()),
                 action_id: Some(format!("{action_prefix}:{}", ctrl.id)),
                 icon_name,
@@ -169,7 +191,7 @@ fn build_profile_key_map_payload(
                     .flatten(),
                 popover_title: include_popover_tabs.then(|| format!("{} · {}", profile.name, ctrl.label)),
                 popover_tabs: include_popover_tabs
-                    .then(|| build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms)),
+                    .then(|| build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms, dock_catalog)),
             }
         })
         .collect();
@@ -198,11 +220,14 @@ pub fn build_profile_key_map_node(
     orientation_degrees: u16,
     show_all_labels: bool,
     hold_threshold_ms: u64,
+    dock_catalog: &[DockWidgetKeyDescriptor],
+    dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> Value {
     let payload = build_profile_key_map_payload(
         device, profile, folder_stack, selected_control_id, active_control_ids,
         active_dial_direction, dial_rotation_degrees, orientation_degrees, show_all_labels,
         hold_threshold_ms, true, &format!("dev:{}:select_control", device.id),
+        dock_catalog, dock_previews,
     );
     serde_json::json!({
         "type": "interactive_key_map",
@@ -289,11 +314,14 @@ pub fn build_overlay_spec_json(
     dial_rotation_degrees: Option<f64>,
     hold_threshold_ms: u64,
     popover_edge: &str,
+    dock_catalog: &[DockWidgetKeyDescriptor],
+    dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> Value {
     let mut payload = build_profile_key_map_payload(
         device, profile, folder_stack, None, active_control_ids,
         active_dial_direction, dial_rotation_degrees, profile.orientation_degrees, true,
         hold_threshold_ms, false, &format!("overlay_trigger:{}", device.id),
+        dock_catalog, dock_previews,
     );
     // Avoid duplicating title/subtitle header inside the overlay canvas itself.
     payload.title = None;
@@ -344,6 +372,13 @@ pub fn short_action_label(action: &ActionKind) -> String {
         ActionKind::FolderBack => "Back".into(),
         ActionKind::ToggleKeyMapOverlay => "Pad Overlay".into(),
         ActionKind::ToggleRadialRing => "Radial Ring".into(),
+        ActionKind::DockWidget { widget_id, tab_id } => {
+            if let Some(tab) = tab_id.as_deref().filter(|s| !s.is_empty()) {
+                tab.to_uppercase()
+            } else {
+                widget_id.rsplit('.').next().unwrap_or(widget_id).into()
+            }
+        }
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "Unassigned".into(),
     }
 }

@@ -34,11 +34,13 @@ impl MacroPadState {
         }
     }
 
-    pub async fn sync_device_lcd_layer(&self, ctx: &Context) {
+    pub async fn sync_device_lcd_layer(&mut self, ctx: &Context) {
         if !self.config.enabled {
             return;
         }
-        for (key, drv) in &self.drivers {
+        let keys: Vec<String> = self.drivers.keys().cloned().collect();
+        for key in keys {
+            let Some(drv) = self.drivers.get(&key) else { continue; };
             let bp = drv.blueprint();
             if !bp.controls.iter().any(|c| c.has_display_lcd) {
                 continue;
@@ -48,9 +50,16 @@ impl MacroPadState {
             if !dev_cfg.enabled {
                 continue;
             }
-            let fstack = self.engines.get(key).map(ActionEngine::folder_stack).unwrap_or(&[]);
+            let fstack = self.engines.get(&key).map(ActionEngine::folder_stack).unwrap_or(&[]);
             if let Some(bindings) = active_bindings(dev_cfg, fstack) {
-                let cmds = drv.render_bindings_commands(key, bindings, &bp);
+                let slots = drv.render_lcd_jpegs(bindings, &bp, &self.dock_widget_previews);
+                let mut cmds = Vec::new();
+                for (slot_idx, jpeg) in slots {
+                    if self.last_lcd_frames.get(&(key.clone(), slot_idx)) != Some(&jpeg) {
+                        cmds.extend(drv.encode_lcd_slot_commands(&key, slot_idx, &jpeg));
+                        self.last_lcd_frames.insert((key.clone(), slot_idx), jpeg);
+                    }
+                }
                 if !cmds.is_empty() {
                     self.send_transport_commands(&cmds, ctx).await;
                 }
@@ -103,6 +112,7 @@ impl MacroPadState {
                         self.engines.remove(&old_key);
                         self.telemetry_by_key.remove(&old_key);
                         self.dial_pulse_visible.remove(&old_key);
+                        self.last_lcd_frames.retain(|(k, _), _| k != &old_key);
                     }
                     AttachOutcome::Inserted => {}
                 }
@@ -148,6 +158,7 @@ impl MacroPadState {
                 self.selected_controls
                     .entry(bp.id.clone())
                     .or_insert_with(|| bp.controls.first().map(|c| c.id.clone()).unwrap_or_else(|| "k1".into()));
+                self.last_lcd_frames.retain(|(k, _), _| k != &device.device_key);
 
                 let (battery_percent, is_charging) = self
                     .transports
@@ -184,6 +195,7 @@ impl MacroPadState {
                 self.telemetry_by_key.remove(&device_key);
                 self.dial_pulse_visible.remove(&device_key);
                 self.low_battery_alerted.remove(&device_key);
+                self.last_lcd_frames.retain(|(k, _), _| k != &device_key);
                 self.log_trace(format!("DETACH {device_key}"));
                 if let Some(bp_id) = detached_bp_id {
                     if self.active_overlay_device_id.as_deref() == Some(bp_id.as_str())
@@ -240,6 +252,7 @@ impl MacroPadState {
                     }
                 }
                 self.send_transport_commands(&self.transports.ble_reconnect_commands(), ctx).await;
+                self.last_lcd_frames.clear();
                 SyncMask { persist: false, lcd: true, surfaces: false }
             }
             HardwareTransportEvent::InputReport { device_key, packet } => {

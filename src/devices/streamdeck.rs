@@ -1,11 +1,16 @@
 use crate::devices::driver::{DeviceDriver, DriverDecodeOutput};
-use crate::devices::streamdeck_render::{render_key_tile_jpeg, render_key_tile_with_glyph, TileGlyph};
+use crate::devices::streamdeck_render::{
+    decode_base64, encode_rgb_tile_jpeg, parse_hex_rgb, render_dock_widget_fallback_jpeg,
+    render_key_tile_jpeg, render_key_tile_with_glyph, TileGlyph,
+};
 use crate::model::{
-    ActionKind, ControlBinding, ControlDefinition, ControlGeometry, ControlKind, ControlShape,
-    DeviceDefinition, PacketNormalizer, RawPacket, RawSignalSignature, TransportKind,
+    preview_cache_key, ActionKind, ControlBinding, ControlDefinition, ControlGeometry,
+    ControlKind, ControlShape, DeviceDefinition, DockWidgetKeyTileSnapshot, PacketNormalizer,
+    RawPacket, RawSignalSignature, TransportKind,
 };
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand};
 use crate::ui::short_action_label;
+use std::collections::HashMap;
 
 pub const ELGATO_VENDOR_ID: u16 = 0x0FD9;
 pub const STREAMDECK_MK2_PID: u16 = 0x0080;
@@ -218,13 +223,63 @@ impl DeviceDriver for StreamDeckDriver {
         bindings: &[ControlBinding],
         device: &DeviceDefinition,
     ) -> Vec<HardwareTransportCommand> {
+        self.render_lcd_jpegs(bindings, device, &HashMap::new())
+            .into_iter()
+            .flat_map(|(slot_idx, jpeg)| self.encode_lcd_slot_commands(device_key, slot_idx, &jpeg))
+            .collect()
+    }
+
+    fn render_lcd_jpegs(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    ) -> Vec<(usize, Vec<u8>)> {
         device
             .controls
             .iter()
             .enumerate()
             .filter(|(_, c)| c.has_display_lcd)
-            .flat_map(|(idx, ctrl)| {
+            .map(|(idx, ctrl)| {
                 let active = bindings.iter().find(|b| b.control_id == ctrl.id);
+                if let Some(binding) = active {
+                    if let ActionKind::DockWidget { widget_id, tab_id } = &binding.primary_action {
+                        let key = preview_cache_key(widget_id, tab_id.as_deref());
+                        if let Some(tile) = previews.get(&key) {
+                            if let Some(b64) = tile.preview_rgb_b64.as_deref() {
+                                if let Some(rgb) = decode_base64(b64) {
+                                    if let Some(jpeg) = encode_rgb_tile_jpeg(tile.preview_size_px.unwrap_or(self.spec.icon_size_px), &rgb) {
+                                        return (idx, jpeg);
+                                    }
+                                }
+                            }
+                            let accent = parse_hex_rgb(tile.accent_hex.as_deref()).unwrap_or([0x0D, 0xFD, 0xCA]);
+                            let jpeg = render_dock_widget_fallback_jpeg(
+                                self.spec.icon_size_px,
+                                binding.custom_label.as_deref().unwrap_or(&tile.title),
+                                &tile.value_text,
+                                tile.sparkline.as_deref().unwrap_or(&[]),
+                                accent,
+                                tile.is_active_tab,
+                            );
+                            return (idx, jpeg);
+                        }
+                        let title = binding.custom_label.as_deref()
+                            .or(tab_id.as_deref())
+                            .unwrap_or(widget_id);
+                        return (
+                            idx,
+                            render_dock_widget_fallback_jpeg(
+                                self.spec.icon_size_px,
+                                title,
+                                "...",
+                                &[],
+                                [0x38, 0xBD, 0xF8],
+                                false,
+                            ),
+                        );
+                    }
+                }
                 let (label, is_bound, accent, glyph) = match active {
                     Some(b) if matches!(b.primary_action, ActionKind::OpenFolder { .. }) => (
                         b.custom_label
@@ -251,13 +306,23 @@ impl DeviceDriver for StreamDeckDriver {
                     _ => (String::new(), false, [0x22, 0x24, 0x2A], TileGlyph::None),
                 };
                 let jpeg = render_key_tile_with_glyph(self.spec.icon_size_px, &label, idx + 1, is_bound, accent, glyph);
-                Self::packetize_mk2_image(idx as u8, &jpeg)
-                    .into_iter()
-                    .map(move |payload| HardwareTransportCommand::SendHidOutputReport {
-                        device_key: device_key.into(),
-                        report_id: 0x02,
-                        payload,
-                    })
+                (idx, jpeg)
+            })
+            .collect()
+    }
+
+    fn encode_lcd_slot_commands(
+        &self,
+        device_key: &str,
+        slot_idx: usize,
+        jpeg: &[u8],
+    ) -> Vec<HardwareTransportCommand> {
+        Self::packetize_mk2_image(slot_idx as u8, jpeg)
+            .into_iter()
+            .map(move |payload| HardwareTransportCommand::SendHidOutputReport {
+                device_key: device_key.into(),
+                report_id: 0x02,
+                payload,
             })
             .collect()
     }

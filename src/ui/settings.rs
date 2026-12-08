@@ -1,6 +1,9 @@
 use crate::engine::active_profile;
 use crate::learning::{CoverageAuditReport, LearningPhase};
-use crate::model::{ControlKind, DeviceConfig, DeviceDefinition, MacroPadConfig};
+use crate::model::{
+    ControlKind, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
+    DockWidgetKeyTileSnapshot, MacroPadConfig,
+};
 use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
@@ -47,6 +50,8 @@ pub struct SettingsRenderState<'a> {
     pub exported_json_preview: Option<&'a str>,
     pub running_apps: &'a [(String, String)],
     pub folder_stacks: &'a HashMap<(String, String), Vec<String>>,
+    pub dock_catalog: &'a [DockWidgetKeyDescriptor],
+    pub dock_previews: &'a HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 }
 
 impl SettingsRenderState<'_> {
@@ -339,6 +344,8 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
                     profile.orientation_degrees,
                     state.config.show_all_labels,
                     state.config.hold_threshold_ms,
+                    state.dock_catalog,
+                    state.dock_previews,
                 );
                 maps.insert(format!("{}:{}", entry.definition.id, profile.id), key_map);
             }
