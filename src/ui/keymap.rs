@@ -42,6 +42,8 @@ pub struct InteractiveKeyMapControl {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub active_direction: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation_degrees: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub popover_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub popover_tabs: Option<Vec<InteractiveKeyMapPopoverTab>>,
@@ -87,7 +89,7 @@ fn default_geometry(idx: usize, kind: ControlKind) -> crate::model::ControlGeome
 
 fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[String]) -> Option<String> {
     if folder_stack.is_empty() {
-        profile.layers.iter().find(|l| l.id == profile.active_layer_id).map(|l| l.name.clone())
+        Some(profile.name.clone())
     } else {
         let names: Vec<String> = folder_stack
             .iter()
@@ -105,6 +107,7 @@ fn build_profile_key_map_payload(
     selected_control_id: Option<&str>,
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
+    dial_rotation_degrees: Option<f64>,
     orientation_degrees: u16,
     show_all_labels: bool,
     hold_threshold_ms: u64,
@@ -159,6 +162,9 @@ fn build_profile_key_map_payload(
                 active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
                     .then(|| active_dial_direction.map(str::to_string))
                     .flatten(),
+                rotation_degrees: (ctrl.kind == ControlKind::RotaryEncoder)
+                    .then_some(dial_rotation_degrees)
+                    .flatten(),
                 popover_title: include_popover_tabs.then(|| format!("{} · {}", profile.name, ctrl.label)),
                 popover_tabs: include_popover_tabs
                     .then(|| build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms)),
@@ -185,14 +191,15 @@ pub fn build_profile_key_map_node(
     selected_control_id: Option<&str>,
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
+    dial_rotation_degrees: Option<f64>,
     orientation_degrees: u16,
     show_all_labels: bool,
     hold_threshold_ms: u64,
 ) -> Value {
     let payload = build_profile_key_map_payload(
         device, profile, folder_stack, selected_control_id, active_control_ids,
-        active_dial_direction, orientation_degrees, show_all_labels, hold_threshold_ms,
-        true, &format!("dev:{}:select_control", device.id),
+        active_dial_direction, dial_rotation_degrees, orientation_degrees, show_all_labels,
+        hold_threshold_ms, true, &format!("dev:{}:select_control", device.id),
     );
     serde_json::json!({
         "type": "interactive_key_map",
@@ -207,6 +214,7 @@ pub fn build_calibration_key_map_node(
     orientation_degrees: u16,
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
+    dial_rotation_degrees: Option<f64>,
     prompted_control_id: Option<&str>,
     verified_control_ids: &[String],
 ) -> Value {
@@ -236,6 +244,9 @@ pub fn build_calibration_key_map_node(
                 is_folder: false,
                 active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
                     .then(|| active_dial_direction.map(str::to_string))
+                    .flatten(),
+                rotation_degrees: (ctrl.kind == ControlKind::RotaryEncoder)
+                    .then_some(dial_rotation_degrees)
                     .flatten(),
                 popover_title: None,
                 popover_tabs: None,
@@ -271,27 +282,22 @@ pub fn build_overlay_spec_json(
     folder_stack: &[String],
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
-    orientation_degrees: u16,
+    dial_rotation_degrees: Option<f64>,
     hold_threshold_ms: u64,
+    popover_edge: &str,
 ) -> Value {
     let mut payload = build_profile_key_map_payload(
         device, profile, folder_stack, None, active_control_ids,
-        active_dial_direction, orientation_degrees, true, hold_threshold_ms,
-        false, &format!("overlay_trigger:{}", device.id),
+        active_dial_direction, dial_rotation_degrees, profile.orientation_degrees, true,
+        hold_threshold_ms, false, &format!("overlay_trigger:{}", device.id),
     );
     // Avoid duplicating title/subtitle header inside the overlay canvas itself.
     payload.title = None;
     payload.subtitle = None;
 
     let mut breadcrumb = vec![profile.name.clone()];
-    if folder_stack.is_empty() {
-        if let Some(layer) = profile.layers.iter().find(|l| l.id == profile.active_layer_id) {
-            breadcrumb.push(layer.name.clone());
-        }
-    } else {
-        for fid in folder_stack {
-            breadcrumb.push(profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()));
-        }
+    for fid in folder_stack {
+        breadcrumb.push(profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()));
     }
 
     serde_json::json!({
@@ -305,6 +311,7 @@ pub fn build_overlay_spec_json(
         "dismiss_action_id": format!("overlay_dismiss:{}", device.id),
         "physical_width_mm": device.physical_width_mm,
         "physical_height_mm": device.physical_height_mm,
+        "popover_edge": popover_edge,
         "key_map": payload
     })
 }
@@ -328,7 +335,6 @@ pub fn short_action_label(action: &ActionKind) -> String {
         ActionKind::SystemAction { action } => format!("{action:?}"),
         ActionKind::LaunchApp { app_identifier } => app_identifier.rsplit('.').next().unwrap_or(app_identifier).into(),
         ActionKind::OpenUrl { .. } => "Open URL".into(),
-        ActionKind::SwitchLayer { target_layer_id } => target_layer_id.as_ref().map(|id| format!("Bank {id}")).unwrap_or_else(|| "Next Bank".into()),
         ActionKind::SwitchDialMode { target_mode_id } => target_mode_id.as_ref().map(|id| format!("Dial {id}")).unwrap_or_else(|| "Dial Mode".into()),
         ActionKind::OpenFolder { name, .. } => name.clone(),
         ActionKind::FolderBack => "Back".into(),

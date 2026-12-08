@@ -5,7 +5,6 @@ use crate::extension_ui_actions::{
 use crate::model::presets::default_dial_modes;
 use crate::model::{
     ActionKind, AppProfile, ControlBinding, ControlKind, DeviceDefinition, FolderDefinition,
-    LayerDefinition,
 };
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -27,14 +26,13 @@ pub fn parse_ctrl_scope(tail: &str) -> Option<(&str, &str)> {
 impl MacroPadState {
     pub fn handle_profile_value(&mut self, dev_id: &str, prof_id: &str, tail: &str, value: &Value) -> SyncMask {
         let Some(dev_def) = self.device_definition_by_id(dev_id) else { return SyncMask::NONE; };
-        if tail == "select_layer" {
-            if let Some(lid) = value.as_str() {
+        if tail == "orientation_changed" {
+            let deg = value.as_str().and_then(|s| s.parse::<u16>().ok()).or_else(|| value.as_u64().map(|n| n as u16));
+            if let Some(d) = deg {
                 let cfg = self.config.ensure_device_config(&dev_def);
                 if let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == prof_id) {
-                    if p.layers.iter().any(|l| l.id == lid && l.enabled) {
-                        p.active_layer_id = lid.into();
-                        return SyncMask::ALL;
-                    }
+                    p.orientation_degrees = (d % 360) / 90 * 90;
+                    return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
             return SyncMask::NONE;
@@ -151,12 +149,9 @@ impl MacroPadState {
             id: prof_id,
             name,
             app_identifier: target_app,
-            active_layer_id: "g1".into(),
+            orientation_degrees: 0,
             active_dial_mode_id: if has_rotary { "w1".into() } else { String::new() },
-            layers: vec![
-                LayerDefinition { id: "g1".into(), name: "Bank 1".into(), enabled: true, bindings: Vec::new() },
-                LayerDefinition { id: "g2".into(), name: "Bank 2".into(), enabled: true, bindings: Vec::new() },
-            ],
+            bindings: Vec::new(),
             dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
             folders: BTreeMap::new(),
         });
@@ -249,12 +244,11 @@ impl MacroPadState {
         let folder_id = self.editor_folder_stacks.get(&(dev_def.id.clone(), prof_id.to_string())).and_then(|s| s.last().cloned());
         let cfg = self.config.ensure_device_config(dev_def);
         let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == prof_id) else { return SyncMask::NONE; };
-        let active_lid = profile.active_layer_id.clone();
         let mut folders = std::mem::take(&mut profile.folders);
         let mut bindings = if let Some(fid) = folder_id.as_deref() {
             folders.get_mut(fid).map(|f| std::mem::take(&mut f.bindings))
         } else {
-            profile.layers.iter_mut().find(|l| l.id == active_lid).map(|l| std::mem::take(&mut l.bindings))
+            Some(std::mem::take(&mut profile.bindings))
         };
         if let Some(ref mut list) = bindings {
             if let Some(b) = list.iter_mut().find(|b| b.control_id == ctrl_id) {
@@ -268,8 +262,8 @@ impl MacroPadState {
         if let Some(list) = bindings {
             if let Some(fid) = folder_id.as_deref() {
                 if let Some(f) = folders.get_mut(fid) { f.bindings = list; }
-            } else if let Some(layer) = profile.layers.iter_mut().find(|l| l.id == active_lid) {
-                layer.bindings = list;
+            } else {
+                profile.bindings = list;
             }
         }
         profile.folders = folders;

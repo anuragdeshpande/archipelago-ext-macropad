@@ -123,12 +123,26 @@ impl ConfigStore {
 }
 
 fn parse_and_migrate_config(raw: &str) -> Result<MacroPadConfig, StorageError> {
-    let mut config: MacroPadConfig = serde_json::from_str(raw)?;
-    if config.schema_version < 2 {
+    let mut root: serde_json::Value = serde_json::from_str(raw)?;
+    let schema_ver = root.get("schema_version").and_then(|v| v.as_u64()).unwrap_or(0);
+    if schema_ver < 2 {
         // v1 -> v2 migration drops old global demo profiles so each physical device initializes cleanly.
-        config.schema_version = 2;
-        config.devices.clear();
+        if let Some(obj) = root.as_object_mut() {
+            obj.insert("schema_version".into(), serde_json::json!(2));
+            obj.insert("devices".into(), serde_json::json!({}));
+        }
+    } else if let Some(devices) = root.get_mut("devices").and_then(|d| d.as_object_mut()) {
+        for dev in devices.values_mut() {
+            let legacy_orient = dev.get("orientation_degrees").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some(profiles) = dev.get_mut("profiles").and_then(|p| p.as_array_mut()) {
+                for prof in profiles.iter_mut() {
+                    migrate_legacy_profile_json(prof, legacy_orient);
+                }
+            }
+        }
     }
+
+    let mut config: MacroPadConfig = serde_json::from_value(root)?;
     for dev_cfg in config.devices.values_mut() {
         if dev_cfg.profiles.is_empty() {
             dev_cfg.profiles.push(crate::model::presets::default_clean_global_profile(false));
@@ -136,13 +150,67 @@ fn parse_and_migrate_config(raw: &str) -> Result<MacroPadConfig, StorageError> {
         if !dev_cfg.profiles.iter().any(|p| p.id == dev_cfg.active_profile_id) {
             dev_cfg.active_profile_id = dev_cfg.profiles[0].id.clone();
         }
-        dev_cfg.orientation_degrees = (dev_cfg.orientation_degrees % 360) / 90 * 90;
+        for p in &mut dev_cfg.profiles {
+            p.orientation_degrees = (p.orientation_degrees % 360) / 90 * 90;
+        }
         dev_cfg.display_brightness = dev_cfg.display_brightness.min(100);
     }
     if config.hold_threshold_ms < 100 {
         config.hold_threshold_ms = 100;
     }
+    config.overlay_popover_edge = match config.overlay_popover_edge.trim().to_ascii_lowercase().as_str() {
+        "bottom" => "bottom".into(),
+        "left" => "left".into(),
+        "right" => "right".into(),
+        _ => "top".into(),
+    };
     Ok(config)
+}
+
+fn migrate_legacy_profile_json(prof: &mut serde_json::Value, legacy_orient: u64) {
+    let Some(obj) = prof.as_object_mut() else { return; };
+    if !obj.contains_key("orientation_degrees") {
+        obj.insert("orientation_degrees".into(), serde_json::json!(legacy_orient));
+    }
+    if !obj.contains_key("bindings") {
+        let active_lid = obj.get("active_layer_id").and_then(|v| v.as_str()).unwrap_or("g1").to_string();
+        let mut merged: Vec<serde_json::Value> = Vec::new();
+        let mut seen_ids = std::collections::HashSet::new();
+        if let Some(layers) = obj.get("layers").and_then(|v| v.as_array()) {
+            let active = layers.iter().find(|l| l.get("id").and_then(|v| v.as_str()) == Some(active_lid.as_str()));
+            for layer in active.into_iter().chain(layers.iter()) {
+                if let Some(bindings) = layer.get("bindings").and_then(|v| v.as_array()) {
+                    for b in bindings {
+                        let cid = b.get("control_id").and_then(|v| v.as_str()).unwrap_or("");
+                        let is_disabled = b.get("primary_action").and_then(|a| a.get("kind")).and_then(|k| k.as_str()) == Some("disabled");
+                        if !cid.is_empty() && seen_ids.insert(cid.to_string()) && (!is_disabled || Some(layer) == active) {
+                            merged.push(b.clone());
+                        }
+                    }
+                }
+            }
+        }
+        obj.insert("bindings".into(), serde_json::Value::Array(merged));
+    }
+    scrub_legacy_switch_layer(obj.get_mut("bindings"));
+    if let Some(folders) = obj.get_mut("folders").and_then(|v| v.as_object_mut()) {
+        for f in folders.values_mut() {
+            scrub_legacy_switch_layer(f.get_mut("bindings"));
+        }
+    }
+}
+
+fn scrub_legacy_switch_layer(bindings_val: Option<&mut serde_json::Value>) {
+    let Some(arr) = bindings_val.and_then(|v| v.as_array_mut()) else { return; };
+    for b in arr {
+        for slot in ["primary_action", "hold_action"] {
+            if let Some(act) = b.get_mut(slot) {
+                if act.get("kind").and_then(|k| k.as_str()) == Some("switch_layer") {
+                    *act = serde_json::json!({ "kind": "disabled" });
+                }
+            }
+        }
+    }
 }
 
 fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {

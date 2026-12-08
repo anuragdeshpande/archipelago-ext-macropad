@@ -34,10 +34,6 @@ pub fn build_live_activity(icon_name: &str, primary: &str, detail: &str) -> Live
         .build()
 }
 
-pub fn build_layer_live_activity(layer_id: &str, layer_name: &str) -> LiveActivity {
-    build_live_activity("square.stack.3d.up", &layer_id.to_uppercase(), layer_name)
-}
-
 pub fn build_dial_mode_live_activity(mode_id: &str, mode_name: &str) -> LiveActivity {
     build_live_activity("dial.medium.fill", &mode_id.to_uppercase(), mode_name)
 }

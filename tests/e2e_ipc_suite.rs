@@ -360,8 +360,14 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("value_changed", json!({
         "control_id": "orientation",
-        "action_id": "dev:xppen-ack05:orientation_changed",
+        "action_id": "dev:xppen-ack05:prof:xcode:orientation_changed",
         "value": "90"
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("value_changed", json!({
+        "control_id": "edge",
+        "action_id": "overlay_popover_edge",
+        "value": "bottom"
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("host_frontmost_app_changed", json!({
@@ -454,6 +460,8 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     assert_eq!(overlay_open["payload"]["dismiss_action_id"], "overlay_dismiss:xppen-ack05");
     assert_eq!(overlay_open["payload"]["physical_width_mm"], json!(127.55));
     assert_eq!(overlay_open["payload"]["physical_height_mm"], json!(70.49));
+    assert_eq!(overlay_open["payload"]["popover_edge"], "bottom");
+    assert_eq!(overlay_open["payload"]["breadcrumb"], json!(["Xcode"]));
     assert_eq!(overlay_open["payload"]["can_go_back"], false);
 
     ipc.send_event("button_clicked", json!({ "action_id": "overlay_trigger:xppen-ack05:k2" }));
@@ -485,6 +493,7 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
             && f["payload"].to_string().contains("\"orientation_degrees\":90")
             && contains_node_type(&f["payload"], "interactive_key_map")
     });
+    assert!(!previewed["payload"].to_string().contains("Key Bank"));
     assert!(previewed["payload"].to_string().contains("device_subpanel:elgato-streamdeck-mk2"));
     assert_eq!(ipc2.terminate(), 0);
 

@@ -7,8 +7,7 @@ use crate::model::{DeviceConfig, DeviceTelemetry, TransportKind};
 use crate::transport::manager::AttachOutcome;
 use crate::transport::{parse_host_event, HardwareTransportCommand, HardwareTransportEvent};
 use crate::ui::{
-    build_connection_live_activity, build_dial_mode_live_activity, build_layer_live_activity,
-    build_low_battery_live_activity,
+    build_connection_live_activity, build_dial_mode_live_activity, build_low_battery_live_activity,
 };
 use archipelago_sdk::traits::Context;
 use serde_json::{json, Value};
@@ -342,12 +341,6 @@ impl MacroPadState {
                     ctx.send_raw_event(method, payload).await;
                 }
                 SyncMask::NONE
-            }
-            EngineOutcome::LayerSwitched { layer_id, layer_name } => {
-                if self.config.show_live_activity_toasts {
-                    ctx.update_live_activity(build_layer_live_activity(&layer_id, &layer_name)).await;
-                }
-                SyncMask::ALL
             }
             EngineOutcome::DialModeSwitched { mode_id, mode_name } => {
                 if self.config.show_live_activity_toasts {

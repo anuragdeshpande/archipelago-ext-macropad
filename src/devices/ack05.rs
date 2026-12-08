@@ -92,6 +92,7 @@ pub fn ack05_blueprint() -> DeviceDefinition {
 pub struct Ack05Driver {
     normalizer: PacketNormalizer,
     last_dial_pulse: Option<(Instant, bool)>,
+    dial_angle_degrees: f64,
 }
 
 impl Default for Ack05Driver {
@@ -102,7 +103,7 @@ impl Default for Ack05Driver {
 
 impl Ack05Driver {
     pub fn new() -> Self {
-        Self { normalizer: PacketNormalizer::new(ack05_blueprint()), last_dial_pulse: None }
+        Self { normalizer: PacketNormalizer::new(ack05_blueprint()), last_dial_pulse: None, dial_angle_degrees: 0.0 }
     }
 
     /// 10-byte raw bitmask unlock sequence switching ACK05 out of default HID keyboard/mouse emulation.
@@ -215,6 +216,7 @@ impl DeviceDriver for Ack05Driver {
         };
         if wheel_delta != 0 {
             self.last_dial_pulse = Some((Instant::now(), wheel_delta > 0));
+            self.dial_angle_degrees += f64::from(wheel_delta) * 18.0;
             events.push(NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: wheel_delta });
         }
         DriverDecodeOutput { events, battery_percent: None, is_charging: None }
@@ -230,6 +232,10 @@ impl DeviceDriver for Ack05Driver {
 
     fn active_dial_direction(&self) -> Option<&'static str> {
         self.dial_pulse_active().map(|cw| if cw { "cw" } else { "ccw" })
+    }
+
+    fn dial_rotation_degrees(&self) -> Option<f64> {
+        Some(self.dial_angle_degrees)
     }
 
     fn apply_calibrated_definition(&mut self, device: DeviceDefinition) {

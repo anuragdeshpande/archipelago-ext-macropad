@@ -12,11 +12,11 @@ fn new_device_configs_start_clean_with_zero_demo_shortcuts() {
     assert!(mk2_cfg.enabled);
     assert_eq!(mk2_cfg.profiles.len(), 1);
     assert!(mk2_cfg.profiles[0].dial_modes.is_empty());
-    assert!(mk2_cfg.profiles[0].layers.iter().all(|l| l.bindings.is_empty()));
+    assert!(mk2_cfg.profiles[0].bindings.is_empty());
 
     let ack_cfg = DeviceConfig::clean_for_device(&ack05_blueprint());
     assert!(!ack_cfg.profiles[0].dial_modes.is_empty());
-    assert!(ack_cfg.profiles[0].layers.iter().all(|l| l.bindings.is_empty()));
+    assert!(ack_cfg.profiles[0].bindings.is_empty());
 }
 
 #[test]
@@ -24,7 +24,7 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
     let mut cfg = MacroPadConfig::default();
     cfg.hold_threshold_ms = 350;
     let mut dev_cfg = DeviceConfig::clean_for_device(&ack05_blueprint());
-    dev_cfg.profiles[0].layers[0].bindings = vec![
+    dev_cfg.profiles[0].bindings = vec![
         ControlBinding {
             control_id: "k1".into(),
             custom_label: Some("Undo".into()),
@@ -111,16 +111,11 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
 }
 
 #[test]
-fn layer_dial_cycling_and_per_app_profile_switching_per_device() {
+fn dial_cycling_and_per_app_profile_switching_with_rotation() {
     let bp = ack05_blueprint();
     let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
-    dev_cfg.profiles[0].layers[0].bindings = vec![
-        ControlBinding {
-            control_id: "k10".into(),
-            custom_label: Some("Next Bank".into()),
-            primary_action: ActionKind::SwitchLayer { target_layer_id: None },
-            hold_action: None,
-        },
+    dev_cfg.profiles[0].orientation_degrees = 90;
+    dev_cfg.profiles[0].bindings = vec![
         ControlBinding {
             control_id: "k11".into(),
             custom_label: Some("Dial Mode".into()),
@@ -128,30 +123,11 @@ fn layer_dial_cycling_and_per_app_profile_switching_per_device() {
             hold_action: None,
         },
     ];
-    dev_cfg.profiles[0].layers[1].bindings = vec![
-        ControlBinding {
-            control_id: "k11".into(),
-            custom_label: Some("Dial Mode".into()),
-            primary_action: ActionKind::SwitchDialMode { target_mode_id: None },
-            hold_action: None,
-        },
-    ];
-    dev_cfg.profiles.push(preset_profile_for_device("xcode", &bp).unwrap());
+    let mut xcode = preset_profile_for_device("xcode", &bp).unwrap();
+    xcode.orientation_degrees = 180;
+    dev_cfg.profiles.push(xcode);
 
     let mut engine = ActionEngine::new();
-
-    // K10 switches layer G1 -> G2
-    let switched_layer = engine.handle_event(
-        &NormalizedInputEvent::ButtonDown { control_id: "k10".into() },
-        100,
-        true,
-        350,
-        &mut dev_cfg,
-    );
-    assert!(matches!(
-        &switched_layer[0],
-        EngineOutcome::LayerSwitched { layer_id, .. } if layer_id == "g2"
-    ));
 
     // K11 cycles dial mode W1 -> W2
     let switched_dial = engine.handle_event(
@@ -166,9 +142,11 @@ fn layer_dial_cycling_and_per_app_profile_switching_per_device() {
         EngineOutcome::DialModeSwitched { mode_id, .. } if mode_id == "w2"
     ));
 
-    // Frontmost app switch to Xcode activates xcode profile
+    // Frontmost app switch to Xcode activates xcode profile with independent orientation (180°)
     assert!(engine.set_frontmost_app(Some("com.apple.dt.Xcode"), &mut dev_cfg));
     assert_eq!(dev_cfg.active_profile_id, "xcode");
+    assert_eq!(dev_cfg.profiles.iter().find(|p| p.id == "xcode").unwrap().orientation_degrees, 180);
+    assert_eq!(dev_cfg.profiles[0].orientation_degrees, 90);
     let build = engine.handle_event(
         &NormalizedInputEvent::ButtonDown { control_id: "k1".into() },
         200,
@@ -190,25 +168,64 @@ fn layer_dial_cycling_and_per_app_profile_switching_per_device() {
 }
 
 #[test]
-fn atomic_storage_export_import_and_v2_device_migration() {
+fn atomic_storage_export_import_and_legacy_bank_migration() {
     let dir = std::env::temp_dir().join(format!("macropad-storage-test-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = ConfigStore::with_dir(&dir);
 
     let mut cfg = MacroPadConfig::default();
     cfg.hold_threshold_ms = 450;
-    cfg.ensure_device_config(&ack05_blueprint()).orientation_degrees = 180;
+    cfg.overlay_popover_edge = "bottom".into();
+    cfg.ensure_device_config(&ack05_blueprint()).profiles[0].orientation_degrees = 180;
     cfg.ensure_device_config(&streamdeck_mk2_blueprint()).display_brightness = 65;
     store.save_config(&cfg).expect("save config");
 
     let loaded = store.load_config().expect("load config");
-    assert_eq!(loaded.device_config("xppen-ack05").unwrap().orientation_degrees, 180);
+    assert_eq!(loaded.device_config("xppen-ack05").unwrap().profiles[0].orientation_degrees, 180);
     assert_eq!(loaded.device_config("elgato-streamdeck-mk2").unwrap().display_brightness, 65);
     assert_eq!(loaded.hold_threshold_ms, 450);
+    assert_eq!(loaded.overlay_popover_edge, "bottom");
 
     let exported = store.export_config_json(&loaded).expect("export");
     let imported = store.import_config_json(&exported).expect("import");
     assert_eq!(imported, loaded);
+
+    // Legacy v2 config containing `layers` (Banks) + device-level `orientation_degrees` migrates cleanly
+    let legacy_bank_json = r#"{
+        "schema_version": 2,
+        "enabled": true,
+        "devices": {
+            "xppen-ack05": {
+                "enabled": true,
+                "orientation_degrees": 90,
+                "active_profile_id": "global",
+                "profiles": [{
+                    "id": "global",
+                    "name": "Global",
+                    "app_identifier": null,
+                    "active_layer_id": "g2",
+                    "active_dial_mode_id": "w2",
+                    "layers": [
+                        {"id": "g1", "name": "Bank 1", "enabled": true, "bindings": [
+                            {"control_id": "k1", "custom_label": null, "primary_action": {"kind": "shortcut", "key": "a", "modifiers": ["command"]}, "hold_action": null},
+                            {"control_id": "k10", "custom_label": null, "primary_action": {"kind": "switch_layer", "target_layer_id": null}, "hold_action": null}
+                        ]},
+                        {"id": "g2", "name": "Bank 2", "enabled": true, "bindings": [
+                            {"control_id": "k11", "custom_label": null, "primary_action": {"kind": "toggle_key_map_overlay"}, "hold_action": null}
+                        ]}
+                    ],
+                    "dial_modes": [],
+                    "folders": {}
+                }]
+            }
+        }
+    }"#;
+    let migrated = store.import_config_json(legacy_bank_json).expect("migrate banks");
+    let ack_prof = &migrated.device_config("xppen-ack05").unwrap().profiles[0];
+    assert_eq!(ack_prof.orientation_degrees, 90);
+    assert!(ack_prof.bindings.iter().any(|b| b.control_id == "k11" && matches!(b.primary_action, ActionKind::ToggleKeyMapOverlay)));
+    assert!(ack_prof.bindings.iter().any(|b| b.control_id == "k1" && matches!(b.primary_action, ActionKind::Shortcut { .. })));
+    assert!(ack_prof.bindings.iter().any(|b| b.control_id == "k10" && matches!(b.primary_action, ActionKind::Disabled)));
 
     // Legacy v1 JSON migrates cleanly to schema_version 2 without fake profiles
     let v1_migrated = store.import_config_json(r#"{"schema_version":1,"enabled":false,"hold_threshold_ms":400}"#).expect("migrate v1");
@@ -230,7 +247,7 @@ fn unlimited_nested_folders_and_app_name_profile_matching() {
     let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
     {
         let root_profile = &mut dev_cfg.profiles[0];
-        root_profile.layers[0].bindings.push(ControlBinding {
+        root_profile.bindings.push(ControlBinding {
             control_id: "k2".into(),
             custom_label: Some("Level 1".into()),
             primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Level 1".into() },
@@ -283,7 +300,7 @@ fn unlimited_nested_folders_and_app_name_profile_matching() {
 fn toggle_overlay_and_ring_actions_work_via_button_and_touch_tap() {
     let bp = ack05_blueprint();
     let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
-    dev_cfg.profiles[0].layers[0].bindings.push(ControlBinding {
+    dev_cfg.profiles[0].bindings.push(ControlBinding {
         control_id: "dial_press".into(),
         custom_label: Some("Overlay".into()),
         primary_action: ActionKind::ToggleKeyMapOverlay,

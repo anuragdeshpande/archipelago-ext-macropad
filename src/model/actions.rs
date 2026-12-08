@@ -50,9 +50,6 @@ pub enum ActionKind {
     OpenUrl {
         url: String,
     },
-    SwitchLayer {
-        target_layer_id: Option<String>,
-    },
     SwitchDialMode {
         target_mode_id: Option<String>,
     },
@@ -127,15 +124,6 @@ pub struct ControlBinding {
     pub hold_action: Option<ActionKind>,
 }
 
-/// A switchable key bank (e.g., G1–G4).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct LayerDefinition {
-    pub id: String,
-    pub name: String,
-    pub enabled: bool,
-    pub bindings: Vec<ControlBinding>,
-}
-
 /// A switchable rotary/touch dial mode (e.g., W1–W4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DialModeDefinition {
@@ -145,16 +133,19 @@ pub struct DialModeDefinition {
     pub counter_clockwise_action: ActionKind,
 }
 
-/// Global or per-application profile containing key layers and dial modes.
+/// Global or per-application profile containing control bindings, dial modes, folders, and pad rotation.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppProfile {
     pub id: String,
     pub name: String,
     /// `None` denotes the fallback Global profile.
     pub app_identifier: Option<String>,
-    pub active_layer_id: String,
+    #[serde(default)]
+    pub orientation_degrees: u16,
+    #[serde(default)]
     pub active_dial_mode_id: String,
-    pub layers: Vec<LayerDefinition>,
+    #[serde(default)]
+    pub bindings: Vec<ControlBinding>,
     #[serde(default)]
     pub dial_modes: Vec<DialModeDefinition>,
     #[serde(default)]
@@ -166,8 +157,6 @@ pub struct AppProfile {
 pub struct DeviceConfig {
     #[serde(default = "default_true")]
     pub enabled: bool,
-    #[serde(default)]
-    pub orientation_degrees: u16,
     #[serde(default = "default_display_brightness")]
     pub display_brightness: u8,
     #[serde(default = "default_profile_id")]
@@ -180,7 +169,6 @@ impl DeviceConfig {
     pub fn clean(has_rotary: bool) -> Self {
         Self {
             enabled: true,
-            orientation_degrees: 0,
             display_brightness: default_display_brightness(),
             active_profile_id: default_profile_id(),
             profiles: vec![default_clean_global_profile(has_rotary)],
@@ -214,8 +202,14 @@ pub struct MacroPadConfig {
     pub hold_threshold_ms: u64,
     #[serde(default)]
     pub onboarding_completed: bool,
+    #[serde(default = "default_overlay_popover_edge")]
+    pub overlay_popover_edge: String,
     #[serde(default)]
     pub devices: BTreeMap<String, DeviceConfig>,
+}
+
+fn default_overlay_popover_edge() -> String {
+    "top".into()
 }
 
 impl Default for MacroPadConfig {
@@ -227,6 +221,7 @@ impl Default for MacroPadConfig {
             show_live_activity_toasts: true,
             hold_threshold_ms: default_hold_threshold_ms(),
             onboarding_completed: false,
+            overlay_popover_edge: default_overlay_popover_edge(),
             devices: BTreeMap::new(),
         }
     }

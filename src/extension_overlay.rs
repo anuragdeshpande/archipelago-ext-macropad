@@ -72,14 +72,16 @@ impl MacroPadState {
             .unwrap_or_default();
         let active_ids = live_driver.map(|(_, d)| d.active_control_ids()).unwrap_or_default();
         let dial_dir = live_driver.and_then(|(_, d)| d.active_dial_direction());
+        let dial_degrees = live_driver.and_then(|(_, d)| d.dial_rotation_degrees());
         let spec = build_overlay_spec_json(
             &dev_def,
             profile,
             &folder_stack,
             &active_ids,
             dial_dir,
-            dev_cfg.orientation_degrees,
+            dial_degrees,
             self.config.hold_threshold_ms,
+            &self.config.overlay_popover_edge,
         );
         ctx.send_raw_event("set_keymap_overlay", spec).await;
     }

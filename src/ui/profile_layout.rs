@@ -1,7 +1,9 @@
 use crate::model::{AppProfile, ControlKind, DeviceDefinition};
 use crate::ui::builders::{btn_group, btn_item, opt, picker, section};
 use crate::ui::keymap::short_action_label;
-use archipelago_sdk::sdui::{ButtonStyle, SDUINode, TextNode, TextStyle};
+use archipelago_sdk::sdui::{
+    ButtonStyle, SDUINode, SegmentedControlNode, SegmentedOption, TextNode, TextStyle,
+};
 
 /// Builds the reusable visual-pad & folder navigation layout shared by every application profile.
 pub fn build_profile_subpanel_nodes(
@@ -15,23 +17,7 @@ pub fn build_profile_subpanel_nodes(
     let prefix = format!("dev:{dev_id}:prof:{prof_id}");
 
     let mut header_children = Vec::new();
-    if folder_stack.is_empty() {
-        let layer_opts = profile
-            .layers
-            .iter()
-            .map(|l| opt(&l.id, &l.name, Some(format!("{} bound", l.bindings.len())), Some("square.stack.3d.up"), !l.enabled))
-            .collect();
-        header_children.push(picker(
-            &format!("{prefix}:layer_picker"),
-            "Key Bank",
-            None,
-            Some("square.grid.2x2"),
-            &profile.active_layer_id,
-            layer_opts,
-            &format!("{prefix}:select_layer"),
-            None,
-        ));
-    } else {
+    if !folder_stack.is_empty() {
         let crumb: Vec<String> = folder_stack
             .iter()
             .map(|fid| profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()))
@@ -50,11 +36,40 @@ pub fn build_profile_subpanel_nodes(
         ));
     }
 
+    if device.supports_orientations {
+        let seg_opts = ["0", "90", "180", "270"]
+            .into_iter()
+            .map(|deg| SegmentedOption {
+                id: deg.into(),
+                label: format!("{deg}°"),
+                subtitle: None,
+                badge: None,
+                icon: None,
+                tone: None,
+                popover_title: None,
+                popover_body: None,
+                popover_footer: None,
+                popover_nodes: None,
+            })
+            .collect();
+        header_children.push(SDUINode::SegmentedControl(SegmentedControlNode {
+            id: format!("{prefix}:orientation_segmented"),
+            label: Some("Pad Rotation".into()),
+            subtitle: Some("Orientation for this application profile.".into()),
+            selected_id: profile.orientation_degrees.to_string(),
+            options: seg_opts,
+            action_id: format!("{prefix}:orientation_changed"),
+            info_text: Some("Rotates both the settings layout and 1:1 on-screen overlay in 90° steps for this profile.".into()),
+            is_disabled: false,
+            compact_labels: true,
+        }));
+    }
+
     if device.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder) && !profile.dial_modes.is_empty() {
         let dial_opts = profile
             .dial_modes
             .iter()
-            .map(|d| opt(&d.id, &d.name, Some(format!("CW: {} · CCW: {}", short_action_label(&d.clockwise_action), short_action_label(&d.counter_clockwise_action))), Some("dial.min"), false))
+            .map(|d| opt(&d.id, &d.name, Some(format!("CW: {} · CCW: {}", short_action_label(&d.clockwise_action), short_action_label(&d.counter_clockwise_action))), None, false))
             .collect();
         header_children.push(picker(
             &format!("{prefix}:dial_mode_picker"),

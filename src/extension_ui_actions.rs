@@ -1,5 +1,5 @@
 use crate::devices::ack05::{ACK05_BLE_HID_SERVICE_UUID, ACK05_BLE_VENDOR_SERVICE_UUID};
-use crate::engine::{switch_dial_mode, switch_layer};
+use crate::engine::switch_dial_mode;
 use crate::extension::{MacroPadState, SyncMask};
 use crate::extension_profile_actions::parse_profile_scope;
 use crate::learning::{LearningPhase, LearningSession};
@@ -8,7 +8,7 @@ use crate::model::{
     SystemOperation,
 };
 use crate::transport::HardwareTransportCommand;
-use crate::ui::{build_dial_mode_live_activity, build_layer_live_activity};
+use crate::ui::build_dial_mode_live_activity;
 use archipelago_sdk::traits::Context;
 use serde_json::{json, Value};
 
@@ -49,6 +49,18 @@ impl MacroPadState {
                     return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
+            "overlay_popover_edge" => {
+                if let Some(edge) = value.as_str() {
+                    let normalized = match edge.trim().to_ascii_lowercase().as_str() {
+                        "bottom" => "bottom",
+                        "left" => "left",
+                        "right" => "right",
+                        _ => "top",
+                    };
+                    self.config.overlay_popover_edge = normalized.to_string();
+                    return SyncMask::CONFIG_AND_SURFACES;
+                }
+            }
             "import_config" => {
                 if let Some(raw) = value.as_str() {
                     match self.store.import_config_json(raw) {
@@ -83,13 +95,6 @@ impl MacroPadState {
                         ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
                     }
                     return SyncMask::ALL;
-                }
-            }
-            "orientation_changed" => {
-                let deg = value.as_str().and_then(|s| s.parse::<u16>().ok()).or_else(|| value.as_u64().map(|n| n as u16));
-                if let Some(d) = deg {
-                    self.config.ensure_device_config(&dev_def).orientation_degrees = (d % 360) / 90 * 90;
-                    return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
             "display_brightness" => {
@@ -276,17 +281,6 @@ impl MacroPadState {
                 self.editor_folder_stacks.retain(|(d, _), _| d != dev_id);
                 self.log_trace(format!("RESET device bindings for {dev_id}"));
                 SyncMask::ALL
-            }
-            "cycle_layer" => {
-                let cfg = self.config.ensure_device_config(&dev_def);
-                if let Some((lid, lname)) = switch_layer(cfg, None) {
-                    if self.config.show_live_activity_toasts {
-                        ctx.update_live_activity(build_layer_live_activity(&lid, &lname)).await;
-                    }
-                    SyncMask::ALL
-                } else {
-                    SyncMask::NONE
-                }
             }
             "cycle_dial_mode" => {
                 let cfg = self.config.ensure_device_config(&dev_def);

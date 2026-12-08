@@ -5,7 +5,7 @@ use crate::ui::profile_layout::build_profile_subpanel_nodes;
 use crate::ui::{DeviceRenderEntry, SettingsRenderState};
 use archipelago_sdk::sdui::{
     ButtonNode, ButtonStyle, CalloutNode, LabeledSliderNode, LogViewerNode, NavigationLinkNode,
-    SDUINode, SegmentedControlNode, SegmentedOption, Tone,
+    SDUINode, Tone,
 };
 
 fn scoped(device_id: &str, suffix: &str) -> String {
@@ -45,35 +45,6 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
         &scoped(dev_id, "toggle_enabled"),
         None,
     )];
-
-    if cfg.enabled && dev.supports_orientations {
-        let seg_opts = ["0", "90", "180", "270"]
-            .into_iter()
-            .map(|deg| SegmentedOption {
-                id: deg.into(),
-                label: format!("{deg}°"),
-                subtitle: None,
-                badge: None,
-                icon: None,
-                tone: None,
-                popover_title: None,
-                popover_body: None,
-                popover_footer: None,
-                popover_nodes: None,
-            })
-            .collect();
-        header_children.push(SDUINode::SegmentedControl(SegmentedControlNode {
-            id: scoped(dev_id, "orientation_segmented"),
-            label: Some("Pad Rotation".into()),
-            subtitle: Some("Match how this remote rests on your desk.".into()),
-            selected_id: cfg.orientation_degrees.to_string(),
-            options: seg_opts,
-            action_id: scoped(dev_id, "orientation_changed"),
-            info_text: Some("Rotates every profile canvas in 90° steps.".into()),
-            is_disabled: false,
-            compact_labels: true,
-        }));
-    }
 
     if cfg.enabled && dev.controls.iter().any(|c| c.has_display_lcd) {
         header_children.push(SDUINode::LabeledSlider(LabeledSliderNode {
@@ -119,7 +90,7 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
         .iter()
         .map(|profile| {
             let is_active = cfg.active_profile_id == profile.id;
-            let bound_count: usize = profile.layers.iter().map(|l| l.bindings.len()).sum::<usize>()
+            let bound_count: usize = profile.bindings.len()
                 + profile.folders.values().map(|f| f.bindings.len()).sum::<usize>();
             let app_sub = profile
                 .app_identifier

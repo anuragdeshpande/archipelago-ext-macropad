@@ -157,6 +157,7 @@ impl MacroPadState {
             selected_control_id: String,
             active_control_ids: Vec<String>,
             active_dial_direction: Option<&'static str>,
+            dial_rotation_degrees: Option<f64>,
             draft_profile_name: String,
             draft_profile_bundle_id: String,
         }
@@ -175,12 +176,14 @@ impl MacroPadState {
                     let drv = self.drivers.get(&dev.device_key);
                     let active_control_ids = drv.map(|d| d.active_control_ids()).unwrap_or_default();
                     let active_dial_direction = drv.and_then(|d| d.active_dial_direction());
+                    let dial_rotation_degrees = drv.and_then(|d| d.dial_rotation_degrees());
                     let selected_control_id = self.selected_control_for(&definition);
                     let (draft_profile_name, draft_profile_bundle_id) = self.draft_new_profiles.get(&definition.id).cloned().unwrap_or_default();
                     OwnedEntry {
                         definition, device_config, transport_label: transport_label(dev.transport),
                         battery_percent, is_charging, has_blueprint, selected_control_id,
-                        active_control_ids, active_dial_direction, draft_profile_name, draft_profile_bundle_id,
+                        active_control_ids, active_dial_direction, dial_rotation_degrees,
+                        draft_profile_name, draft_profile_bundle_id,
                     }
                 })
                 .collect()
@@ -195,7 +198,8 @@ impl MacroPadState {
                     OwnedEntry {
                         definition, device_config, transport_label: "Offline Blueprint",
                         battery_percent: None, is_charging: false, has_blueprint: true, selected_control_id,
-                        active_control_ids: Vec::new(), active_dial_direction: None, draft_profile_name, draft_profile_bundle_id,
+                        active_control_ids: Vec::new(), active_dial_direction: None, dial_rotation_degrees: None,
+                        draft_profile_name, draft_profile_bundle_id,
                     }
                 })
                 .collect()
@@ -215,6 +219,7 @@ impl MacroPadState {
                 selected_control_id: &o.selected_control_id,
                 active_control_ids: &o.active_control_ids,
                 active_dial_direction: o.active_dial_direction,
+                dial_rotation_degrees: o.dial_rotation_degrees,
                 draft_profile_name: &o.draft_profile_name,
                 draft_profile_bundle_id: &o.draft_profile_bundle_id,
             })
@@ -306,7 +311,6 @@ impl MacroPadState {
             "media" => ActionKind::MediaControl { command: MediaCommand::PlayPause },
             "mouse" => ActionKind::Mouse { operation: MouseOperation::LeftClick },
             "system" => ActionKind::SystemAction { action: SystemOperation::MissionControl },
-            "switch_layer" => ActionKind::SwitchLayer { target_layer_id: None },
             "switch_dial_mode" => ActionKind::SwitchDialMode { target_mode_id: None },
             "launch_app" => ActionKind::LaunchApp { app_identifier: "com.apple.Terminal".into() },
             "open_url" => ActionKind::OpenUrl { url: "https://archipelago.app".into() },

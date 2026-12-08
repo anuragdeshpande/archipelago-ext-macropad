@@ -1,12 +1,11 @@
 use crate::model::{
-    ActionKind, AppProfile, ControlBinding, DeviceDefinition, DialModeDefinition, LayerDefinition,
-    MediaCommand, MouseOperation,
+    ActionKind, AppProfile, ControlBinding, DeviceDefinition, DialModeDefinition, MediaCommand,
+    MouseOperation,
 };
 use std::collections::{BTreeMap, HashSet};
 
 enum Spec {
     Key(&'static str, &'static [&'static str]),
-    Layer,
     Dial,
 }
 
@@ -17,26 +16,8 @@ impl Spec {
                 key: (*k).into(),
                 modifiers: mods.iter().map(|s| (*s).into()).collect(),
             },
-            Spec::Layer => ActionKind::SwitchLayer { target_layer_id: None },
             Spec::Dial => ActionKind::SwitchDialMode { target_mode_id: None },
         }
-    }
-}
-
-fn layer(id: &str, name: &str, rows: &[(&str, &str, Spec)]) -> LayerDefinition {
-    LayerDefinition {
-        id: id.into(),
-        name: name.into(),
-        enabled: true,
-        bindings: rows
-            .iter()
-            .map(|(cid, label, primary)| ControlBinding {
-                control_id: (*cid).into(),
-                custom_label: Some((*label).into()),
-                primary_action: primary.to_action(),
-                hold_action: None,
-            })
-            .collect(),
     }
 }
 
@@ -65,20 +46,15 @@ pub fn default_dial_modes() -> Vec<DialModeDefinition> {
     .collect()
 }
 
-/// Clean default Global profile starting with unassigned keys (`g1`–`g4`, zero demo shortcuts).
+/// Clean default Global profile starting with unassigned keys (zero demo shortcuts).
 pub fn default_clean_global_profile(has_rotary: bool) -> AppProfile {
     AppProfile {
         id: "global".into(),
         name: "Global".into(),
         app_identifier: None,
-        active_layer_id: "g1".into(),
+        orientation_degrees: 0,
         active_dial_mode_id: if has_rotary { "w1".into() } else { String::new() },
-        layers: vec![
-            layer("g1", "Bank 1", &[]),
-            layer("g2", "Bank 2", &[]),
-            layer("g3", "Bank 3", &[]),
-            layer("g4", "Bank 4", &[]),
-        ],
+        bindings: Vec::new(),
         dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
         folders: BTreeMap::new(),
     }
@@ -99,7 +75,6 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
             ("k6", "Step Over", Spec::Key("f6", &[])),
             ("k7", "Continue", Spec::Key("y", &["command", "control"])),
             ("k8", "Comment", Spec::Key("/", &["command"])),
-            ("k10", "Next Bank", Spec::Layer),
             ("k11", "Dial Mode", Spec::Dial),
         ]),
         "finder" => ("finder", "Finder", "com.apple.finder", "w2", &[
@@ -110,7 +85,6 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
             ("k5", "Trash", Spec::Key("backspace", &["command"])),
             ("k6", "Go Back", Spec::Key("[", &["command"])),
             ("k7", "Go Forward", Spec::Key("]", &["command"])),
-            ("k10", "Next Bank", Spec::Layer),
             ("k11", "Dial Mode", Spec::Dial),
         ]),
         "browser" => ("browser", "Safari", "com.apple.Safari", "w2", &[
@@ -122,7 +96,6 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
             ("k6", "Next Tab", Spec::Key("]", &["command", "shift"])),
             ("k7", "Back", Spec::Key("[", &["command"])),
             ("k8", "Forward", Spec::Key("]", &["command"])),
-            ("k10", "Next Bank", Spec::Layer),
             ("k11", "Dial Mode", Spec::Dial),
         ]),
         "creative" => ("creative", "Creative Suite", "com.adobe.Photoshop", "w4", &[
@@ -134,31 +107,29 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
             ("k6", "Hand", Spec::Key("h", &[])),
             ("k7", "Fit Screen", Spec::Key("0", &["command"])),
             ("k8", "Deselect", Spec::Key("d", &["command"])),
-            ("k10", "Next Bank", Spec::Layer),
             ("k11", "Dial Mode", Spec::Dial),
         ]),
         _ => return None,
     };
 
-    let filtered: Vec<(&str, &str, Spec)> = rows
+    let bindings = rows
         .iter()
-        .filter(|(cid, _, spec)| {
-            valid_ids.contains(cid) && (has_rotary || !matches!(spec, Spec::Dial))
+        .filter(|(cid, _, spec)| valid_ids.contains(cid) && (has_rotary || !matches!(spec, Spec::Dial)))
+        .map(|(cid, lbl, spec)| ControlBinding {
+            control_id: (*cid).into(),
+            custom_label: Some((*lbl).into()),
+            primary_action: spec.to_action(),
+            hold_action: None,
         })
-        .map(|(cid, lbl, spec)| (*cid, *lbl, match spec {
-            Spec::Key(k, m) => Spec::Key(k, m),
-            Spec::Layer => Spec::Layer,
-            Spec::Dial => Spec::Dial,
-        }))
         .collect();
 
     Some(AppProfile {
         id: id.into(),
         name: name.into(),
         app_identifier: Some(app_id.into()),
-        active_layer_id: "g1".into(),
+        orientation_degrees: 0,
         active_dial_mode_id: if has_rotary { dial.into() } else { String::new() },
-        layers: vec![layer("g1", "Bank 1", &filtered), layer("g2", "Bank 2", &[])],
+        bindings,
         dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
         folders: BTreeMap::new(),
     })

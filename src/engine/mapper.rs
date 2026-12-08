@@ -1,6 +1,6 @@
 use crate::model::{
-    ActionKind, AppProfile, ControlBinding, DeviceConfig, DialModeDefinition, LayerDefinition,
-    MediaCommand, NormalizedInputEvent,
+    ActionKind, AppProfile, ControlBinding, DeviceConfig, DialModeDefinition, MediaCommand,
+    NormalizedInputEvent,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -10,7 +10,6 @@ const MAX_ENCODER_STEPS_PER_PACKET: usize = 16;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineOutcome {
     DispatchAction(ActionKind),
-    LayerSwitched { layer_id: String, layer_name: String },
     DialModeSwitched { mode_id: String, mode_name: String },
     FolderChanged { path: Vec<String> },
     ToggleKeyMapOverlay,
@@ -166,12 +165,6 @@ impl ActionEngine {
     fn execute_action(&mut self, action: ActionKind, dev_cfg: &mut DeviceConfig, outcomes: &mut Vec<EngineOutcome>) {
         match action {
             ActionKind::Disabled | ActionKind::ToggleCheatSheet => {}
-            ActionKind::SwitchLayer { target_layer_id } => {
-                if let Some((layer_id, layer_name)) = switch_layer(dev_cfg, target_layer_id.as_deref()) {
-                    self.folder_stack.clear();
-                    outcomes.push(EngineOutcome::LayerSwitched { layer_id, layer_name });
-                }
-            }
             ActionKind::SwitchDialMode { target_mode_id } => {
                 if let Some((mode_id, mode_name)) = switch_dial_mode(dev_cfg, target_mode_id.as_deref()) {
                     outcomes.push(EngineOutcome::DialModeSwitched { mode_id, mode_name });
@@ -205,23 +198,13 @@ pub fn active_profile_mut(dev_cfg: &mut DeviceConfig) -> Option<&mut AppProfile>
     dev_cfg.profiles.get_mut(idx)
 }
 
-pub fn active_layer(dev_cfg: &DeviceConfig) -> Option<&LayerDefinition> {
-    let p = active_profile(dev_cfg)?;
-    p.layers.iter().find(|l| l.id == p.active_layer_id).or_else(|| p.layers.first())
-}
-
 pub fn active_bindings_for_profile<'a>(profile: &'a AppProfile, folder_stack: &[String]) -> Option<&'a [ControlBinding]> {
     if let Some(folder_id) = folder_stack.last() {
         if let Some(folder) = profile.folders.get(folder_id) {
             return Some(&folder.bindings);
         }
     }
-    profile
-        .layers
-        .iter()
-        .find(|l| l.id == profile.active_layer_id)
-        .or_else(|| profile.layers.first())
-        .map(|l| l.bindings.as_slice())
+    Some(&profile.bindings)
 }
 
 pub fn active_bindings<'a>(dev_cfg: &'a DeviceConfig, folder_stack: &[String]) -> Option<&'a [ControlBinding]> {
@@ -235,20 +218,6 @@ fn active_binding<'a>(dev_cfg: &'a DeviceConfig, folder_stack: &[String], contro
 fn active_dial_mode(dev_cfg: &DeviceConfig) -> Option<&DialModeDefinition> {
     let p = active_profile(dev_cfg)?;
     p.dial_modes.iter().find(|d| d.id == p.active_dial_mode_id).or_else(|| p.dial_modes.first())
-}
-
-pub fn switch_layer(dev_cfg: &mut DeviceConfig, target_layer_id: Option<&str>) -> Option<(String, String)> {
-    let profile = active_profile_mut(dev_cfg)?;
-    let enabled: Vec<usize> = profile.layers.iter().enumerate().filter(|(_, l)| l.enabled).map(|(i, _)| i).collect();
-    if enabled.is_empty() { return None; }
-    let next_idx = if let Some(tid) = target_layer_id {
-        profile.layers.iter().position(|l| l.id == tid && l.enabled)?
-    } else {
-        let cur = enabled.iter().position(|&i| profile.layers[i].id == profile.active_layer_id).unwrap_or(0);
-        enabled[(cur + 1) % enabled.len()]
-    };
-    profile.active_layer_id = profile.layers[next_idx].id.clone();
-    Some((profile.layers[next_idx].id.clone(), profile.layers[next_idx].name.clone()))
 }
 
 pub fn switch_dial_mode(dev_cfg: &mut DeviceConfig, target_mode_id: Option<&str>) -> Option<(String, String)> {
@@ -281,8 +250,7 @@ pub fn action_to_ipc(action: &ActionKind) -> Option<(&'static str, Value)> {
         },
         ActionKind::LaunchApp { app_identifier } => ("launch_app", json!({ "app_identifier": app_identifier })),
         ActionKind::OpenUrl { url } => ("open_external_url", json!({ "url": url })),
-        ActionKind::SwitchLayer { .. }
-        | ActionKind::SwitchDialMode { .. }
+        ActionKind::SwitchDialMode { .. }
         | ActionKind::OpenFolder { .. }
         | ActionKind::FolderBack
         | ActionKind::ToggleKeyMapOverlay

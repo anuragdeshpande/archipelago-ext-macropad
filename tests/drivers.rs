@@ -4,7 +4,7 @@ use archipelago_macropad::devices::{
 };
 use archipelago_macropad::learning::{LearningPhase, LearningSession};
 use archipelago_macropad::model::{
-    ActionKind, ControlBinding, LayerDefinition, NormalizedInputEvent, TransportKind,
+    ActionKind, ControlBinding, NormalizedInputEvent, TransportKind,
 };
 use archipelago_macropad::transport::HardwareTransportCommand;
 
@@ -46,15 +46,21 @@ fn ack05_driver_emits_init_decodes_all_12_controls_and_passes_learn_mode_zero_ga
         assert_eq!(up.events, vec![NormalizedInputEvent::ButtonUp { control_id: format!("k{}", idx + 1) }]);
     }
 
-    // Wheel rotates on byte 7 (0x01 CW, 0x02/0xFF CCW) + active dial pulse direction feedback
+    // Wheel rotates on byte 7 (0x01 CW, 0x02/0xFF CCW) + active dial pulse direction & cumulative angle
     let cw = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0x01, 0, 0]);
     assert_eq!(cw.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: 1 }]);
     assert_eq!(drv.active_dial_direction(), Some("cw"));
+    assert_eq!(drv.dial_rotation_degrees(), Some(18.0));
+    let cw2 = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0x01, 0, 0]);
+    assert_eq!(cw2.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: 1 }]);
+    assert_eq!(drv.dial_rotation_degrees(), Some(36.0));
     let ccw = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0x02, 0, 0]);
     assert_eq!(ccw.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: -1 }]);
     assert_eq!(drv.active_dial_direction(), Some("ccw"));
+    assert_eq!(drv.dial_rotation_degrees(), Some(18.0));
     let ccw_ff = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0xFF, 0, 0]);
     assert_eq!(ccw_ff.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: -1 }]);
+    assert_eq!(drv.dial_rotation_degrees(), Some(0.0));
 
     let bat = drv.decode_report(0x02, &[0x02, 0xF2, 85, 1, 0]);
     assert_eq!(bat.battery_percent, Some(85));
@@ -147,18 +153,13 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
         if payload[1] == 0x08 && payload[2] == 65
     ));
 
-    let layer = LayerDefinition {
-        id: "g1".into(),
-        name: "Bank 1".into(),
-        enabled: true,
-        bindings: vec![ControlBinding {
-            control_id: "k1".into(),
-            custom_label: Some("Build".into()),
-            primary_action: ActionKind::Shortcut { key: "b".into(), modifiers: vec!["command".into()] },
-            hold_action: None,
-        }],
-    };
-    let render_cmds = mk2.render_layer_commands("sd-1", &layer, &streamdeck_mk2_blueprint());
+    let root_bindings = vec![ControlBinding {
+        control_id: "k1".into(),
+        custom_label: Some("Build".into()),
+        primary_action: ActionKind::Shortcut { key: "b".into(), modifiers: vec!["command".into()] },
+        hold_action: None,
+    }];
+    let render_cmds = mk2.render_bindings_commands("sd-1", &root_bindings, &streamdeck_mk2_blueprint());
     assert!(render_cmds.len() >= 15);
     assert!(matches!(
         &render_cmds[0],

@@ -1,7 +1,7 @@
 use crate::engine::active_profile;
 use crate::learning::{CoverageAuditReport, LearningPhase};
 use crate::model::{ControlKind, DeviceConfig, DeviceDefinition, MacroPadConfig};
-use crate::ui::builders::{btn_group, btn_item, disclosure, section, stack, text_input, toggle};
+use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
     build_calibration_key_map_node, build_profile_key_map_node, inject_interactive_key_maps,
@@ -25,6 +25,7 @@ pub struct DeviceRenderEntry<'a> {
     pub selected_control_id: &'a str,
     pub active_control_ids: &'a [String],
     pub active_dial_direction: Option<&'a str>,
+    pub dial_rotation_degrees: Option<f64>,
     pub draft_profile_name: &'a str,
     pub draft_profile_bundle_id: &'a str,
 }
@@ -239,6 +240,16 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
     }
     tools_children.push(build_diagnostics_disclosure(state.diagnostics_logs));
 
+    let edge_opts = [
+        ("top", "Top Edge"),
+        ("bottom", "Bottom Edge"),
+        ("left", "Left Edge"),
+        ("right", "Right Edge"),
+    ]
+    .into_iter()
+    .map(|(id, title)| opt(id, title, None, None, false))
+    .collect();
+
     section("preferences_and_tools_section", "Global Preferences & Diagnostics", None, vec![
         toggle(
             "show_all_labels_toggle",
@@ -252,11 +263,21 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
         toggle(
             "live_activity_toasts_toggle",
             "Live Activity Mode Toasts",
-            Some("Show Notch/Island confirmation when switching profiles, banks, or dial modes."),
+            Some("Show Notch/Island confirmation when switching profiles or dial modes."),
             Some("rectangle.topthird.inset.filled"),
             state.config.show_live_activity_toasts,
             "live_activity_toasts",
             Some("Transient toasts pause their countdown while hovered."),
+        ),
+        picker(
+            "overlay_popover_edge_picker",
+            "Overlay Hover Popover Edge",
+            Some("Where the device title & breadcrumb popover anchors when hovering the 1:1 pad overlay."),
+            Some("rectangle.portrait.tophalf.inset.filled"),
+            &state.config.overlay_popover_edge,
+            edge_opts,
+            "overlay_popover_edge",
+            None,
         ),
         disclosure(
             "tools_disclosure",
@@ -286,13 +307,15 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
         for entry in state.entries {
             let active_cal_target = state.onboarding.active
                 && state.onboarding.device_id.as_deref() == Some(entry.definition.id.as_str());
+            let cal_orient = active_profile(entry.device_config).map(|p| p.orientation_degrees).unwrap_or(0);
             cal_maps.insert(
                 entry.definition.id.clone(),
                 build_calibration_key_map_node(
                     entry.definition,
-                    entry.device_config.orientation_degrees,
+                    cal_orient,
                     entry.active_control_ids,
                     entry.active_dial_direction,
+                    entry.dial_rotation_degrees,
                     active_cal_target.then_some(prompted_ctrl).flatten(),
                     if active_cal_target { &verified_ctrls } else { &[] },
                 ),
@@ -309,7 +332,8 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
                     Some(entry.selected_control_id),
                     entry.active_control_ids,
                     entry.active_dial_direction,
-                    entry.device_config.orientation_degrees,
+                    entry.dial_rotation_degrees,
+                    profile.orientation_degrees,
                     state.config.show_all_labels,
                     state.config.hold_threshold_ms,
                 );
