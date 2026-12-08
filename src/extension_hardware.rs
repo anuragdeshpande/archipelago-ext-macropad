@@ -28,7 +28,7 @@ impl MacroPadState {
         }
         if any_changed {
             self.log_trace(format!("APP -> {}", bundle_id.or(app_name).unwrap_or("unknown")));
-            SyncMask { persist: true, lcd: true, surfaces: true }
+            SyncMask::ALL
         } else {
             SyncMask::NONE
         }
@@ -181,7 +181,7 @@ impl MacroPadState {
                 if self.config.show_live_activity_toasts {
                     ctx.update_live_activity(build_connection_live_activity(&device.name, true)).await;
                 }
-                SyncMask { persist: false, lcd: true, surfaces: true }
+                SyncMask::LCD_AND_SURFACES
             }
             HardwareTransportEvent::DeviceDetached { device_key } => {
                 let had = self.transports.attached_devices().into_iter().find(|d| d.device_key == device_key).map(|d| d.name.clone());
@@ -253,7 +253,7 @@ impl MacroPadState {
                 }
                 self.send_transport_commands(&self.transports.ble_reconnect_commands(), ctx).await;
                 self.last_lcd_frames.clear();
-                SyncMask { persist: false, lcd: true, surfaces: false }
+                SyncMask::LCD
             }
             HardwareTransportEvent::InputReport { device_key, packet } => {
                 self.handle_input_report(&device_key, packet.report_id, &packet.payload, ctx).await
@@ -363,7 +363,7 @@ impl MacroPadState {
             }
             EngineOutcome::FolderChanged { path } => {
                 self.log_trace(format!("FOLDER -> {path:?}"));
-                SyncMask { persist: false, lcd: true, surfaces: true }
+                SyncMask::LCD_AND_SURFACES
             }
             EngineOutcome::ToggleKeyMapOverlay => {
                 if let Some(id) = dev_id {

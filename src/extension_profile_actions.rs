@@ -81,7 +81,7 @@ impl MacroPadState {
                     stack.push(folder_id.to_string());
                 }
                 self.sync_active_engine_folder(dev_id, prof_id);
-                return SyncMask { persist: false, lcd: true, surfaces: true };
+                return SyncMask::LCD_AND_SURFACES;
             }
             return SyncMask::NONE;
         }
@@ -91,12 +91,12 @@ impl MacroPadState {
                     stack.pop();
                 }
                 self.sync_active_engine_folder(dev_id, prof_id);
-                SyncMask { persist: false, lcd: true, surfaces: true }
+                SyncMask::LCD_AND_SURFACES
             }
             "folder_root" => {
                 self.editor_folder_stacks.remove(&key);
                 self.sync_active_engine_folder(dev_id, prof_id);
-                SyncMask { persist: false, lcd: true, surfaces: true }
+                SyncMask::LCD_AND_SURFACES
             }
             "activate" => {
                 let cfg = self.config.ensure_device_config(&dev_def);

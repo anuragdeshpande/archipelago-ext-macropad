@@ -366,6 +366,7 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
     assert_eq!(subs[0]["widget_id"], "archipelago.perfMonitor");
     assert_eq!(subs[0]["tab_id"], "cpu");
 
+    let rgb_sample = "AAAA".repeat(3888); // 72*72*3 = 15552 bytes base64-encoded length 20736
     let mask = state.handle_dock_widget_previews_event(&json!({
         "previews": [{
             "widget_id": "archipelago.perfMonitor",
@@ -373,13 +374,35 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
             "title": "CPU",
             "value_text": "38%",
             "is_expanded": true,
-            "is_active_tab": true
+            "is_active_tab": true,
+            "preview_size_px": 72,
+            "preview_rgb_b64": rgb_sample
         }]
     }));
     assert!(mask.lcd);
+    assert!(!mask.surfaces);
     assert_eq!(
         state.dock_widget_previews.get(&("archipelago.perfMonitor".into(), Some("cpu".into()))).unwrap().value_text,
         "38%"
     );
+
+    let overlay = archipelago_macropad::ui::build_overlay_spec_json(
+        &bp,
+        &state.config.device_config(&bp.id).unwrap().profiles[0],
+        &[],
+        &[],
+        None,
+        None,
+        350,
+        "top",
+        &state.dock_widget_catalog,
+        &state.dock_widget_previews,
+    );
+    let controls = overlay["key_map"]["controls"].as_array().expect("overlay controls");
+    let k2 = controls.iter().find(|c| c["id"] == "k2").expect("k2 control");
+    let k1 = controls.iter().find(|c| c["id"] == "k1").expect("k1 control");
+    assert_eq!(k2["preview_rgb_b64"].as_str(), Some(rgb_sample.as_str()));
+    assert_eq!(k2["preview_size_px"].as_u64(), Some(72));
+    assert!(k1.get("preview_rgb_b64").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }

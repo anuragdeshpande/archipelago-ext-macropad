@@ -32,13 +32,16 @@ pub struct SyncMask {
     pub persist: bool,
     pub lcd: bool,
     pub surfaces: bool,
+    pub overlay: bool,
 }
 
 impl SyncMask {
-    pub const NONE: Self = Self { persist: false, lcd: false, surfaces: false };
-    pub const SURFACES: Self = Self { persist: false, lcd: false, surfaces: true };
-    pub const CONFIG_AND_SURFACES: Self = Self { persist: true, lcd: false, surfaces: true };
-    pub const ALL: Self = Self { persist: true, lcd: true, surfaces: true };
+    pub const NONE: Self = Self { persist: false, lcd: false, surfaces: false, overlay: false };
+    pub const LCD: Self = Self { persist: false, lcd: true, surfaces: false, overlay: false };
+    pub const SURFACES: Self = Self { persist: false, lcd: false, surfaces: true, overlay: false };
+    pub const LCD_AND_SURFACES: Self = Self { persist: false, lcd: true, surfaces: true, overlay: false };
+    pub const CONFIG_AND_SURFACES: Self = Self { persist: true, lcd: false, surfaces: true, overlay: false };
+    pub const ALL: Self = Self { persist: true, lcd: true, surfaces: true, overlay: false };
 }
 
 pub struct MacroPadState {
@@ -331,7 +334,8 @@ impl MacroPadState {
         SyncMask {
             persist: false,
             lcd: true,
-            surfaces: self.active_overlay_device_id.is_some(),
+            surfaces: false,
+            overlay: self.active_overlay_device_id.is_some(),
         }
     }
 
@@ -341,7 +345,11 @@ impl MacroPadState {
             self.sync_dock_widget_subscriptions(ctx).await;
         }
         if mask.lcd { self.sync_device_lcd_layer(ctx).await; }
-        if mask.surfaces { self.sync_surfaces(ctx).await; }
+        if mask.surfaces {
+            self.sync_surfaces(ctx).await;
+        } else if mask.overlay {
+            self.sync_keymap_overlay(ctx).await;
+        }
     }
 
     pub fn finalize_learned_device(&mut self) {

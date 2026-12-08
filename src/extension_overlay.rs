@@ -146,7 +146,7 @@ impl MacroPadState {
             }
         }
         if popped_stack || popped_engine {
-            SyncMask { persist: false, lcd: true, surfaces: true }
+            SyncMask::LCD_AND_SURFACES
         } else {
             SyncMask::NONE
         }

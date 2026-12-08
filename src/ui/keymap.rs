@@ -48,6 +48,10 @@ pub struct InteractiveKeyMapControl {
     pub popover_title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub popover_tabs: Option<Vec<InteractiveKeyMapPopoverTab>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_rgb_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_size_px: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -192,6 +196,8 @@ fn build_profile_key_map_payload(
                 popover_title: include_popover_tabs.then(|| format!("{} · {}", profile.name, ctrl.label)),
                 popover_tabs: include_popover_tabs
                     .then(|| build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms, dock_catalog)),
+                preview_rgb_b64: dock_preview.and_then(|p| p.preview_rgb_b64.clone()),
+                preview_size_px: dock_preview.and_then(|p| p.preview_rgb_b64.as_ref().and(p.preview_size_px)),
             }
         })
         .collect();
@@ -278,6 +284,8 @@ pub fn build_calibration_key_map_node(
                     .flatten(),
                 popover_title: None,
                 popover_tabs: None,
+                preview_rgb_b64: None,
+                preview_size_px: None,
             }
         })
         .collect();
