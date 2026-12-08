@@ -60,6 +60,8 @@ pub struct InteractiveKeyMapPayload {
     pub aspect_ratio: f64,
     pub orientation_degrees: u16,
     pub show_all_labels: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub appearance_key: Option<String>,
     pub controls: Vec<InteractiveKeyMapControl>,
 }
 
@@ -179,6 +181,7 @@ fn build_profile_key_map_payload(
         aspect_ratio: if device.id == "xppen-ack05" { 2.1 } else { 1.7 },
         orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
         show_all_labels,
+        appearance_key: Some(format!("macropad_overlay:{}", device.id)),
         controls,
     }
 }
@@ -265,6 +268,7 @@ pub fn build_calibration_key_map_node(
         aspect_ratio: if device.id == "xppen-ack05" { 2.1 } else { 1.7 },
         orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
         show_all_labels: true,
+        appearance_key: Some(format!("macropad_overlay:{}", device.id)),
         controls,
     };
 
@@ -344,11 +348,24 @@ pub fn short_action_label(action: &ActionKind) -> String {
     }
 }
 
-/// Replaces `macropad_keymap_placeholder:<device_id>:<profile_id>` & `macropad_cal_keymap_placeholder:<device_id>`.
+/// Builds a generic `surface_appearance` SDUI v2 node linking a device to host Glass overrides.
+pub fn build_device_appearance_node(device: &DeviceDefinition) -> Value {
+    serde_json::json!({
+        "type": "surface_appearance",
+        "id": format!("dev:{}:appearance", device.id),
+        "surface_key": format!("macropad_overlay:{}", device.id),
+        "surface_title": device.name,
+        "header_title": "Appearance"
+    })
+}
+
+/// Replaces `macropad_keymap_placeholder:<device_id>:<profile_id>`, `macropad_cal_keymap_placeholder:<device_id>`,
+/// and `macropad_appearance_placeholder:<device_id>` with their structured SDUI v2 nodes.
 pub fn inject_interactive_key_maps(
     node: &mut Value,
     maps: &HashMap<String, Value>,
     cal_maps: &HashMap<String, Value>,
+    appearance_nodes: &HashMap<String, Value>,
 ) {
     if let Some(id) = node.get("id").and_then(Value::as_str) {
         if let Some(key) = id.strip_prefix("macropad_keymap_placeholder:") {
@@ -363,11 +380,17 @@ pub fn inject_interactive_key_maps(
                 return;
             }
         }
+        if let Some(dev_id) = id.strip_prefix("macropad_appearance_placeholder:") {
+            if let Some(appearance) = appearance_nodes.get(dev_id) {
+                *node = appearance.clone();
+                return;
+            }
+        }
     }
     for key in ["children", "destination_nodes"] {
         if let Some(arr) = node.get_mut(key).and_then(Value::as_array_mut) {
             for child in arr {
-                inject_interactive_key_maps(child, maps, cal_maps);
+                inject_interactive_key_maps(child, maps, cal_maps, appearance_nodes);
             }
         }
     }

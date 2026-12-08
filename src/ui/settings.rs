@@ -4,7 +4,8 @@ use crate::model::{ControlKind, DeviceConfig, DeviceDefinition, MacroPadConfig};
 use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
-    build_calibration_key_map_node, build_profile_key_map_node, inject_interactive_key_maps,
+    build_calibration_key_map_node, build_device_appearance_node, build_profile_key_map_node,
+    inject_interactive_key_maps,
 };
 use crate::ui::onboarding::{build_calibration_nodes, OnboardingState};
 use archipelago_sdk::sdui::{
@@ -295,6 +296,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
     if state.config.enabled && !state.entries.is_empty() {
         let mut maps = HashMap::new();
         let mut cal_maps = HashMap::new();
+        let mut appearance_nodes = HashMap::new();
         let prompted_ctrl = match state.learning_phase {
             LearningPhase::AwaitingControl { control_id, .. } => Some(control_id.as_str()),
             _ => None,
@@ -323,6 +325,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
             if !entry.device_config.enabled {
                 continue;
             }
+            appearance_nodes.insert(entry.definition.id.clone(), build_device_appearance_node(entry.definition));
             for profile in &entry.device_config.profiles {
                 let fstack = state.folder_stack_for(&entry.definition.id, &profile.id);
                 let key_map = build_profile_key_map_node(
@@ -340,7 +343,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
                 maps.insert(format!("{}:{}", entry.definition.id, profile.id), key_map);
             }
         }
-        inject_interactive_key_maps(&mut json, &maps, &cal_maps);
+        inject_interactive_key_maps(&mut json, &maps, &cal_maps, &appearance_nodes);
     }
     json
 }

@@ -5,7 +5,7 @@ use crate::ui::profile_layout::build_profile_subpanel_nodes;
 use crate::ui::{DeviceRenderEntry, SettingsRenderState};
 use archipelago_sdk::sdui::{
     ButtonNode, ButtonStyle, CalloutNode, LabeledSliderNode, LogViewerNode, NavigationLinkNode,
-    SDUINode, Tone,
+    SDUINode, TextNode, Tone,
 };
 
 fn scoped(device_id: &str, suffix: &str) -> String {
@@ -62,6 +62,12 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
             info_text: Some("Adjusts Stream Deck hardware LCD backlight level.".into()),
             is_disabled: false,
         }));
+    }
+    if cfg.enabled {
+        header_children.push(SDUINode::Text(TextNode::new(
+            format!("macropad_appearance_placeholder:{dev_id}"),
+            "Appearance",
+        )));
     }
 
     let mut nodes = vec![section(&scoped(dev_id, "device_header_section"), &dev.name, Some(&status_subtitle), header_children)];
