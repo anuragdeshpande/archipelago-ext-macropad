@@ -2,12 +2,13 @@ use crate::devices::ack05::{
     ACK05_BLE_HID_SERVICE_UUID, ACK05_BLE_VENDOR_SERVICE_UUID, ACK05_PRODUCT_ID, ACK05_VENDOR_ID,
 };
 use crate::devices::{DeviceDescriptorRegistry, DeviceDriver, ELGATO_VENDOR_ID};
-use crate::engine::{active_profile_mut, ActionEngine};
-use crate::extension_ui_actions::{parse_device_action, parse_shortcut_value};
+use crate::engine::ActionEngine;
+use crate::extension_profile_actions::{parse_ctrl_scope, parse_profile_scope};
+use crate::extension_ui_actions::parse_device_action;
 use crate::learning::LearningSession;
 use crate::model::{
-    ActionKind, ControlBinding, DeviceConfig, DeviceDefinition, DeviceTelemetry, MacroPadConfig,
-    MediaCommand, MouseOperation, SystemOperation, TransportKind,
+    ActionKind, DeviceConfig, DeviceDefinition, DeviceTelemetry, MacroPadConfig, MediaCommand,
+    MouseOperation, SystemOperation, TransportKind,
 };
 use crate::storage::ConfigStore;
 use crate::transport::{command_to_ipc, HardwareDeviceInfo, HardwareTransportCommand, HidDeviceFilter, TransportManager};
@@ -48,6 +49,10 @@ pub struct MacroPadState {
     pub engines: HashMap<String, ActionEngine>,
     pub telemetry_by_key: HashMap<String, DeviceTelemetry>,
     pub selected_controls: HashMap<String, String>,
+    pub editor_folder_stacks: HashMap<(String, String), Vec<String>>,
+    pub running_apps: Vec<(String, String)>,
+    pub draft_new_profiles: HashMap<String, (String, String)>,
+    pub dial_pulse_visible: HashMap<String, bool>,
     pub learning: LearningSession,
     pub onboarding: OnboardingState,
     pub offline_preview: bool,
@@ -75,6 +80,10 @@ impl MacroPadState {
             engines: HashMap::new(),
             telemetry_by_key: HashMap::new(),
             selected_controls: HashMap::new(),
+            editor_folder_stacks: HashMap::new(),
+            running_apps: Vec::new(),
+            draft_new_profiles: HashMap::new(),
+            dial_pulse_visible: HashMap::new(),
             learning: LearningSession::from_blueprint(&blueprint),
             onboarding: OnboardingState::default(),
             offline_preview: false,
@@ -143,6 +152,9 @@ impl MacroPadState {
             has_blueprint: bool,
             selected_control_id: String,
             active_control_ids: Vec<String>,
+            active_dial_direction: Option<&'static str>,
+            draft_profile_name: String,
+            draft_profile_bundle_id: String,
         }
 
         let raw_attached = self.transports.attached_devices();
@@ -153,33 +165,18 @@ impl MacroPadState {
                 .iter()
                 .map(|dev| {
                     let definition = self.definition_for_attached(dev);
-                    let device_config = self
-                        .config
-                        .device_config(&definition.id)
-                        .cloned()
-                        .unwrap_or_else(|| DeviceConfig::clean_for_device(&definition));
-                    let (battery_percent, is_charging) = self
-                        .transports
-                        .battery_for(&dev.device_key)
-                        .map(|(p, c)| (Some(p), c))
-                        .unwrap_or((None, false));
-                    let has_blueprint = TransportManager::match_definition(dev, &all_defs).is_some()
-                        || self.drivers.contains_key(&dev.device_key);
-                    let active_control_ids = self
-                        .drivers
-                        .get(&dev.device_key)
-                        .map(|d| d.active_control_ids())
-                        .unwrap_or_default();
+                    let device_config = self.config.device_config(&definition.id).cloned().unwrap_or_else(|| DeviceConfig::clean_for_device(&definition));
+                    let (battery_percent, is_charging) = self.transports.battery_for(&dev.device_key).map(|(p, c)| (Some(p), c)).unwrap_or((None, false));
+                    let has_blueprint = TransportManager::match_definition(dev, &all_defs).is_some() || self.drivers.contains_key(&dev.device_key);
+                    let drv = self.drivers.get(&dev.device_key);
+                    let active_control_ids = drv.map(|d| d.active_control_ids()).unwrap_or_default();
+                    let active_dial_direction = drv.and_then(|d| d.active_dial_direction());
                     let selected_control_id = self.selected_control_for(&definition);
+                    let (draft_profile_name, draft_profile_bundle_id) = self.draft_new_profiles.get(&definition.id).cloned().unwrap_or_default();
                     OwnedEntry {
-                        definition,
-                        device_config,
-                        transport_label: transport_label(dev.transport),
-                        battery_percent,
-                        is_charging,
-                        has_blueprint,
-                        selected_control_id,
-                        active_control_ids,
+                        definition, device_config, transport_label: transport_label(dev.transport),
+                        battery_percent, is_charging, has_blueprint, selected_control_id,
+                        active_control_ids, active_dial_direction, draft_profile_name, draft_profile_bundle_id,
                     }
                 })
                 .collect()
@@ -188,21 +185,13 @@ impl MacroPadState {
                 .all_cloned()
                 .into_iter()
                 .map(|definition| {
-                    let device_config = self
-                        .config
-                        .device_config(&definition.id)
-                        .cloned()
-                        .unwrap_or_else(|| DeviceConfig::clean_for_device(&definition));
+                    let device_config = self.config.device_config(&definition.id).cloned().unwrap_or_else(|| DeviceConfig::clean_for_device(&definition));
                     let selected_control_id = self.selected_control_for(&definition);
+                    let (draft_profile_name, draft_profile_bundle_id) = self.draft_new_profiles.get(&definition.id).cloned().unwrap_or_default();
                     OwnedEntry {
-                        definition,
-                        device_config,
-                        transport_label: "Offline Blueprint",
-                        battery_percent: None,
-                        is_charging: false,
-                        has_blueprint: true,
-                        selected_control_id,
-                        active_control_ids: Vec::new(),
+                        definition, device_config, transport_label: "Offline Blueprint",
+                        battery_percent: None, is_charging: false, has_blueprint: true, selected_control_id,
+                        active_control_ids: Vec::new(), active_dial_direction: None, draft_profile_name, draft_profile_bundle_id,
                     }
                 })
                 .collect()
@@ -221,14 +210,14 @@ impl MacroPadState {
                 has_blueprint: o.has_blueprint,
                 selected_control_id: &o.selected_control_id,
                 active_control_ids: &o.active_control_ids,
+                active_dial_direction: o.active_dial_direction,
+                draft_profile_name: &o.draft_profile_name,
+                draft_profile_bundle_id: &o.draft_profile_bundle_id,
             })
             .collect();
 
         let learn_dev = self.onboarding.active.then(|| self.learning_target_device());
-        let audit = learn_dev
-            .as_ref()
-            .filter(|_| !self.learning.learned_signatures().is_empty())
-            .map(|d| self.learning.audit_coverage(d));
+        let audit = learn_dev.as_ref().filter(|_| !self.learning.learned_signatures().is_empty()).map(|d| self.learning.audit_coverage(d));
 
         f(&SettingsRenderState {
             config: &self.config,
@@ -243,6 +232,8 @@ impl MacroPadState {
             scan_status: self.scan_status.as_deref(),
             diagnostics_logs: &self.diagnostics_logs,
             exported_json_preview: self.exported_json_preview.as_deref(),
+            running_apps: &self.running_apps,
+            folder_stacks: &self.editor_folder_stacks,
         })
     }
 
@@ -278,36 +269,29 @@ impl MacroPadState {
 
     pub fn device_definition_by_id(&self, device_id: &str) -> Option<DeviceDefinition> {
         self.registry.get(device_id).cloned().or_else(|| {
-            self.drivers
-                .values()
-                .map(|d| d.blueprint())
-                .find(|bp| bp.id == device_id)
+            self.drivers.values().map(|d| d.blueprint()).find(|bp| bp.id == device_id)
         })
     }
 
-    pub fn mutate_binding(&mut self, device_id: &str, mutator: impl FnOnce(&mut ControlBinding)) {
-        let Some(dev_def) = self.device_definition_by_id(device_id) else {
-            return;
+    pub fn handle_desktop_response(&mut self, payload: &Value) -> SyncMask {
+        if payload.get("kind").and_then(Value::as_str) != Some("running_apps") {
+            return SyncMask::NONE;
+        }
+        let Some(arr) = payload.get("apps").and_then(Value::as_array) else {
+            return SyncMask::NONE;
         };
-        let ctrl_id = self.selected_control_for(&dev_def);
-        let dev_cfg = self.config.ensure_device_config(&dev_def);
-        if let Some(p) = active_profile_mut(dev_cfg) {
-            let aid = p.active_layer_id.clone();
-            if let Some(layer) = p.layers.iter_mut().find(|l| l.id == aid) {
-                if let Some(b) = layer.bindings.iter_mut().find(|b| b.control_id == ctrl_id) {
-                    mutator(b);
-                } else {
-                    let mut b = ControlBinding {
-                        control_id: ctrl_id,
-                        custom_label: None,
-                        primary_action: ActionKind::Disabled,
-                        hold_action: None,
-                    };
-                    mutator(&mut b);
-                    layer.bindings.push(b);
-                }
+        let mut parsed = Vec::new();
+        let mut seen = HashSet::new();
+        for item in arr {
+            let bid = item.get("bundle_id").or_else(|| item.get("bundleId")).and_then(Value::as_str).unwrap_or("").trim();
+            let name = item.get("name").or_else(|| item.get("localizedName")).and_then(Value::as_str).unwrap_or(bid).trim();
+            if !bid.is_empty() && seen.insert(bid.to_ascii_lowercase()) {
+                parsed.push((bid.to_string(), name.to_string()));
             }
         }
+        parsed.sort_by(|a, b| a.1.cmp(&b.1));
+        self.running_apps = parsed;
+        SyncMask::SURFACES
     }
 
     pub fn default_action_for_kind(kind_id: &str) -> ActionKind {
@@ -344,7 +328,7 @@ impl ArchipelagoExtension for MacroPadExtension {
     fn manifest(&self) -> ExtensionManifest {
         ExtensionManifestBuilder::new("com.archipelago.macropad")
             .name("MacroPad")
-            .version("0.2.0")
+            .version("0.3.0")
             .summary("Cross-platform generic macropad, dial, and touch-deck controller.")
             .description("Control XP-Pen ACK05, Elgato Stream Deck, and any learnable BLE or USB HID macropad natively in Archipelago.")
             .icon("dial.medium.fill")
@@ -372,12 +356,13 @@ impl ArchipelagoExtension for MacroPadExtension {
                 ],
             },
             HardwareTransportCommand::SubscribeBle {
-                service_uuids: vec![ACK05_BLE_HID_SERVICE_UUID.into(), "180F".into(), ACK05_BLE_VENDOR_SERVICE_UUID.into()],
+                service_uuids: vec![ACK05_BLE_VENDOR_SERVICE_UUID.into(), ACK05_BLE_HID_SERVICE_UUID.into(), "180F".into()],
             },
             HardwareTransportCommand::RescanDevices,
         ];
         self.state.send_transport_commands(&cmds, ctx).await;
         ctx.send_raw_event("subscribe_host_events", json!({ "events": ["frontmost_app"] })).await;
+        ctx.send_raw_event("desktop_query_running_apps", json!({ "request_id": "init-apps" })).await;
         self.state.sync_surfaces(ctx).await;
     }
 
@@ -385,23 +370,24 @@ impl ArchipelagoExtension for MacroPadExtension {
         let mask = match event {
             ExtensionEvent::ValueChanged { action_id, value, .. } => self.state.handle_value_changed(&action_id, value, ctx).await,
             ExtensionEvent::ShortcutChanged { action_id, shortcut, .. } => {
-                if let Some((dev_id, "edit_control_shortcut")) = parse_device_action(&action_id) {
-                    let dev_id = dev_id.to_string();
-                    parse_shortcut_value(&shortcut).map(|action| {
-                        self.state.mutate_binding(&dev_id, |b| b.primary_action = action);
-                        SyncMask::ALL
-                    }).unwrap_or(SyncMask::NONE)
-                } else {
-                    SyncMask::NONE
-                }
+                if let Some((dev_id, sub)) = parse_device_action(&action_id) {
+                    if let Some((prof_id, tail)) = parse_profile_scope(sub) {
+                        if let Some((ctrl_id, op)) = parse_ctrl_scope(tail) {
+                            self.state.handle_profile_shortcut(dev_id, prof_id, ctrl_id, op, &shortcut)
+                        } else { SyncMask::NONE }
+                    } else { SyncMask::NONE }
+                } else { SyncMask::NONE }
             }
             ExtensionEvent::ButtonClicked { action_id, .. } => self.state.handle_button_clicked(&action_id, ctx).await,
             ExtensionEvent::Custom { event_name, payload } => match event_name.as_str() {
                 "host_hid_event" | "host_ble_event" => self.state.handle_hardware_event(&event_name, &payload, ctx).await,
                 "host_frontmost_app_changed" => {
-                    let app = payload.get("bundle_id").and_then(Value::as_str);
-                    self.state.handle_frontmost_app_changed(app)
+                    let bundle_id = payload.get("bundle_id").and_then(Value::as_str);
+                    let app_name = payload.get("app_name").and_then(Value::as_str);
+                    self.state.handle_frontmost_app_changed(bundle_id, app_name)
                 }
+                "host_desktop_response" => self.state.handle_desktop_response(&payload),
+                "__poll_tick" => self.state.poll_runtime_tick(ctx).await,
                 _ => SyncMask::NONE,
             },
             _ => SyncMask::NONE,
@@ -419,7 +405,7 @@ mod tests {
         let ext = MacroPadExtension::with_store(ConfigStore::with_dir(std::env::temp_dir().join("archipelago-macropad-manifest-test")));
         let manifest = ext.manifest();
         assert_eq!(manifest.id, "com.archipelago.macropad");
-        assert_eq!(manifest.version, "0.2.0");
+        assert_eq!(manifest.version, "0.3.0");
         assert_eq!(manifest.permissions.len(), 3);
         assert!(manifest.permissions.iter().all(|p| !p.justification.is_empty()));
         assert!(ext.settings_pane().is_some());

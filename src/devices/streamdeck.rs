@@ -1,8 +1,8 @@
 use crate::devices::driver::{DeviceDriver, DriverDecodeOutput};
-use crate::devices::streamdeck_render::render_key_tile_jpeg;
+use crate::devices::streamdeck_render::{render_key_tile_jpeg, render_key_tile_with_glyph, TileGlyph};
 use crate::model::{
-    ActionKind, ControlDefinition, ControlGeometry, ControlKind, ControlShape, DeviceDefinition,
-    LayerDefinition, PacketNormalizer, RawPacket, RawSignalSignature, TransportKind,
+    ActionKind, ControlBinding, ControlDefinition, ControlGeometry, ControlKind, ControlShape,
+    DeviceDefinition, PacketNormalizer, RawPacket, RawSignalSignature, TransportKind,
 };
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand};
 use crate::ui::short_action_label;
@@ -206,10 +206,10 @@ impl DeviceDriver for StreamDeckDriver {
         }]
     }
 
-    fn render_layer_commands(
+    fn render_bindings_commands(
         &self,
         device_key: &str,
-        layer: &LayerDefinition,
+        bindings: &[ControlBinding],
         device: &DeviceDefinition,
     ) -> Vec<HardwareTransportCommand> {
         device
@@ -218,18 +218,33 @@ impl DeviceDriver for StreamDeckDriver {
             .enumerate()
             .filter(|(_, c)| c.has_display_lcd)
             .flat_map(|(idx, ctrl)| {
-                let active = layer.bindings.iter().find(|b| b.control_id == ctrl.id);
-                let (label, is_bound, accent) = match active {
+                let active = bindings.iter().find(|b| b.control_id == ctrl.id);
+                let (label, is_bound, accent, glyph) = match active {
+                    Some(b) if matches!(b.primary_action, ActionKind::OpenFolder { .. }) => (
+                        b.custom_label
+                            .clone()
+                            .unwrap_or_else(|| short_action_label(&b.primary_action)),
+                        true,
+                        [0xF5, 0xA6, 0x23],
+                        TileGlyph::Folder,
+                    ),
+                    Some(b) if matches!(b.primary_action, ActionKind::FolderBack) => (
+                        b.custom_label.clone().unwrap_or_else(|| "Back".into()),
+                        true,
+                        [0x5A, 0x9C, 0xF8],
+                        TileGlyph::Back,
+                    ),
                     Some(b) if !matches!(b.primary_action, ActionKind::Disabled) => (
                         b.custom_label
                             .clone()
                             .unwrap_or_else(|| short_action_label(&b.primary_action)),
                         true,
                         [0x0D, 0xFD, 0xCA],
+                        TileGlyph::None,
                     ),
-                    _ => (String::new(), false, [0x22, 0x24, 0x2A]),
+                    _ => (String::new(), false, [0x22, 0x24, 0x2A], TileGlyph::None),
                 };
-                let jpeg = self.render_key_jpeg_for_slot(&label, idx + 1, is_bound, accent);
+                let jpeg = render_key_tile_with_glyph(self.spec.icon_size_px, &label, idx + 1, is_bound, accent, glyph);
                 Self::packetize_mk2_image(idx as u8, &jpeg)
                     .into_iter()
                     .map(move |payload| HardwareTransportCommand::SendHidOutputReport {

@@ -2,7 +2,7 @@ use crate::model::{
     ActionKind, AppProfile, ControlBinding, DeviceDefinition, DialModeDefinition, LayerDefinition,
     MediaCommand, MouseOperation,
 };
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 enum Spec {
     Key(&'static str, &'static [&'static str]),
@@ -80,6 +80,7 @@ pub fn default_clean_global_profile(has_rotary: bool) -> AppProfile {
             layer("g4", "Bank 4", &[]),
         ],
         dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
+        folders: BTreeMap::new(),
     }
 }
 
@@ -159,5 +160,6 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
         active_dial_mode_id: if has_rotary { dial.into() } else { String::new() },
         layers: vec![layer("g1", "Bank 1", &filtered), layer("g2", "Bank 2", &[])],
         dial_modes: if has_rotary { default_dial_modes() } else { Vec::new() },
+        folders: BTreeMap::new(),
     })
 }

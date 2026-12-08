@@ -124,7 +124,8 @@ impl TransportManager {
             HardwareTransportEvent::BleStateChanged { state } => {
                 self.ble_adapter_state = state.clone();
             }
-            HardwareTransportEvent::InputReport { .. }
+            HardwareTransportEvent::BleReady { .. }
+            | HardwareTransportEvent::InputReport { .. }
             | HardwareTransportEvent::SleepWakeRecovered => {}
         }
     }
@@ -184,8 +185,10 @@ fn is_same_physical_device(
 }
 
 fn device_priority(info: &HardwareDeviceInfo) -> u8 {
-    if info.usage_page == Some(0xFF0A) {
-        4
+    if info.usage_page == Some(0xFF0A)
+        || (info.transport == TransportKind::BluetoothLe && info.device_key.starts_with("ble-"))
+    {
+        5
     } else if info.vendor_id != 0 && info.usage_page == Some(0x000C) {
         3
     } else if info.vendor_id != 0 {

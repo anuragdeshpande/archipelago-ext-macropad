@@ -148,7 +148,7 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
         f["kind"] == "handshake" && f["method"] == "register_extension"
     });
     assert_eq!(handshake["payload"]["id"], "com.archipelago.macropad");
-    assert_eq!(handshake["payload"]["version"], "0.2.0");
+    assert_eq!(handshake["payload"]["version"], "0.3.0");
     assert_eq!(handshake["payload"]["permissions"].as_array().unwrap().len(), 3);
     assert!(!handshake["payload"]["surfaces"].to_string().contains("dock_widget"));
 
@@ -227,48 +227,73 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     });
     let sd_str = sd_pane["payload"].to_string();
     assert!(sd_str.contains("device_subpanel:elgato-streamdeck-mk2"));
-    assert!(sd_str.contains("\"0 bound\""));
+    assert!(sd_str.contains("profile_subpanel:elgato-streamdeck-mk2:global"));
+    assert!(sd_str.contains("device_calibration:elgato-streamdeck-mk2"));
+    assert!(sd_str.contains("popover_tabs"));
+    assert!(sd_str.contains("Single Press"));
+    assert!(sd_str.contains("Dual Function"));
+    assert!(sd_str.contains("\"chassis_style\":\"lcd_deck\""));
     assert!(!sd_str.contains("Cheat Sheet"));
 
-    // 5. Simultaneously attach XP-Pen ACK05 via Bluetooth LE HID -> BOTH collapsed sub-panels present at once!
-    ipc.send_event("host_hid_event", json!({
+    // 5. Simultaneously attach XP-Pen ACK05 via BLE GATT (`ble-`) + `ble_ready` -> emits `02 B0 04` to FFE0/0001!
+    ipc.send_event("host_ble_event", json!({
         "kind": "device_attached",
         "device": {
-            "device_key": "hid-28bd-0202-011cb0d5-0001",
+            "device_key": "ble-ack05-uuid",
             "name": "Shortcut Remote",
-            "vendor_id": 10429,
-            "product_id": 514,
-            "usage_page": 1,
-            "usage": 2,
+            "vendor_id": 0,
+            "product_id": 0,
             "transport": "bluetooth_le",
-            "service_uuids": []
+            "service_uuids": ["FFE0", "180F"]
         }
     }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "hardware_ble_write"
+            && f["payload"]["service_uuid"] == "FFE0"
+            && f["payload"]["payload"].as_array().map(|a| a.get(1) == Some(&json!(0xB0))).unwrap_or(false)
+    });
     let dual_pane = ipc.recv_until(timeout, |f| {
         f["method"] == "set_settings_pane"
             && f["payload"].to_string().contains("device_subpanel:elgato-streamdeck-mk2")
             && f["payload"].to_string().contains("device_subpanel:xppen-ack05")
     });
+    assert!(dual_pane["payload"].to_string().contains("\"chassis_style\":\"matte_remote\""));
     assert!(!dual_pane["payload"].to_string().contains("attached_device_picker"));
 
-    // 6. Bind Stream Deck MK.2 Key 1 to Cmd+B cleanly, then press Key 1 on Stream Deck without Elgato app running!
+    ipc.send_event("host_ble_event", json!({
+        "kind": "ble_ready",
+        "device_key": "ble-ack05-uuid",
+        "service_uuids": ["FFE0", "180F"]
+    }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "hardware_ble_write"
+            && f["payload"]["service_uuid"] == "FFE0"
+    });
+
+    // 6. Bind Stream Deck MK.2 Key 1 to Cmd+B via scoped profile/popover action, & K2 to an OpenFolder -> navigate into & back out of folder!
     ipc.send_event("value_changed", json!({
-        "control_id": "action_kind",
-        "action_id": "dev:elgato-streamdeck-mk2:edit_control_action_kind",
+        "control_id": "primary_kind",
+        "action_id": "dev:elgato-streamdeck-mk2:prof:global:ctrl:k1:primary_kind",
         "value": "shortcut"
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("shortcut_changed", json!({
-        "control_id": "shortcut_rec",
-        "action_id": "dev:elgato-streamdeck-mk2:edit_control_shortcut",
+        "control_id": "primary_shortcut",
+        "action_id": "dev:elgato-streamdeck-mk2:prof:global:ctrl:k1:primary_shortcut",
         "shortcut": { "display_string": "⌘B" }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("value_changed", json!({
+        "control_id": "folder_kind",
+        "action_id": "dev:elgato-streamdeck-mk2:prof:global:ctrl:k2:primary_kind",
+        "value": "open_folder"
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
     let mut mk2_press = vec![0u8; 20];
     mk2_press[0] = 0x01;
     mk2_press[2] = 0x0F;
-    mk2_press[4] = 0x01; // Key 1 down
+    mk2_press[4] = 0x01; // Key 1 down -> Cmd+B
     ipc.send_event("host_hid_event", json!({
         "kind": "input_report",
         "device_key": "hid-0fd9-0080-00114000-000c",
@@ -280,8 +305,58 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     assert_eq!(dispatched["payload"]["modifiers"], json!(["command"]));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
-    // 7. Simultaneously apply Xcode preset on ACK05 and switch frontmost app -> ACK05 dispatches concurrently with Stream Deck!
-    ipc.send_event("button_clicked", json!({ "action_id": "dev:xppen-ack05:apply_preset:xcode" }));
+    // Release K1, then press K2 -> enters folder_1 and updates Stream Deck LCDs + visual breadcrumb, then press K1 (auto Back) -> returns to root!
+    mk2_press[4] = 0x00;
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-0fd9-0080-00114000-000c",
+        "packet": { "report_id": 1, "payload": mk2_press }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    mk2_press[5] = 0x01; // Key 2 down -> enter folder_1
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-0fd9-0080-00114000-000c",
+        "packet": { "report_id": 1, "payload": mk2_press }
+    }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("Root / Folder 1")
+    });
+    mk2_press[5] = 0x00;
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-0fd9-0080-00114000-000c",
+        "packet": { "report_id": 1, "payload": mk2_press }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    mk2_press[4] = 0x01; // Key 1 (auto FolderBack) -> exits back to Bank 1
+    ipc.send_event("host_hid_event", json!({
+        "kind": "input_report",
+        "device_key": "hid-0fd9-0080-00114000-000c",
+        "packet": { "report_id": 1, "payload": mk2_press }
+    }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && !f["payload"].to_string().contains("Root / Folder 1")
+    });
+
+    // 7. Create a custom Xcode profile via UI actions + switch frontmost app -> ACK05 dispatches Cmd+B & byte-7 wheel!
+    ipc.send_event("value_changed", json!({
+        "control_id": "tpl",
+        "action_id": "dev:xppen-ack05:pick_app_profile_template",
+        "value": "com.apple.dt.Xcode"
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+    ipc.send_event("button_clicked", json!({ "action_id": "dev:xppen-ack05:add_app_profile" }));
+    ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("profile_subpanel:xppen-ack05:xcode")
+    });
+    ipc.send_event("shortcut_changed", json!({
+        "control_id": "xcode_k1",
+        "action_id": "dev:xppen-ack05:prof:xcode:ctrl:k1:primary_shortcut",
+        "shortcut": { "display_string": "⌘B" }
+    }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("value_changed", json!({
         "control_id": "orientation",
@@ -295,41 +370,33 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
         "pid": 4242
     }));
     ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("\"selected_id\":\"xcode\"")
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("\"id\":\"profile_subpanel:xppen-ack05:xcode\"")
     });
 
-    // Attach ACK05 vendor USB dongle -> press K1 -> fires Xcode Build (Cmd+B) concurrently!
-    ipc.send_event("host_hid_event", json!({
-        "kind": "device_attached",
-        "device": {
-            "device_key": "hid-ack05-1",
-            "name": "XP-Pen ACK05 Shortcut Remote",
-            "vendor_id": 10429,
-            "product_id": 514,
-            "usage_page": 65290,
-            "usage": 1,
-            "transport": "usb_wireless_dongle",
-            "service_uuids": []
-        }
-    }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
-
-    ipc.send_event("host_hid_event", json!({
+    // Press K1 & rotate byte-7 wheel (0x01) on BLE ACK05 -> dispatches Cmd+B + wheel CW action!
+    ipc.send_event("host_ble_event", json!({
         "kind": "input_report",
-        "device_key": "hid-ack05-1",
-        "packet": { "report_id": 2, "payload": [2, 240, 1, 0, 0] }
+        "device_key": "ble-ack05-uuid",
+        "packet": { "report_id": 2, "payload": [2, 240, 1, 0, 0, 0, 0, 1, 0, 0] }
     }));
     let ack_dispatch = ipc.recv_until(timeout, |f| f["method"] == "dispatch_input_action");
     assert_eq!(ack_dispatch["payload"]["key"], "b");
+    let ack_wheel_dispatch = ipc.recv_until(timeout, |f| f["method"] == "dispatch_input_action");
+    assert_eq!(ack_wheel_dispatch["payload"]["kind"], "shortcut");
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
-    // 8. Scoped calibration across ACK05 controls -> 0 gaps -> calibrated JSON saved
+    // 8. Scoped calibration keeps `device_subpanel:xppen-ack05` and `device_calibration:xppen-ack05` intact (never pops Back stack!)
     ipc.send_event("button_clicked", json!({ "action_id": "dev:xppen-ack05:start_learning" }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
-    ipc.send_event("host_hid_event", json!({
+    let cal_started = ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("learn_baseline_btn")
+    });
+    assert!(cal_started["payload"].to_string().contains("device_subpanel:xppen-ack05"));
+    assert!(cal_started["payload"].to_string().contains("device_calibration:xppen-ack05"));
+
+    ipc.send_event("host_ble_event", json!({
         "kind": "input_report",
-        "device_key": "hid-ack05-1",
-        "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0] }
+        "device_key": "ble-ack05-uuid",
+        "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0, 0, 0, 0, 0, 0] }
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("button_clicked", json!({ "action_id": "learn_next" }));
@@ -338,28 +405,28 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     for idx in 0..11 {
         let b2 = if idx < 8 { 1u8 << idx } else { 0 };
         let b3 = if idx >= 8 { 1u8 << (idx - 8) } else { 0 };
-        ipc.send_event("host_hid_event", json!({
+        ipc.send_event("host_ble_event", json!({
             "kind": "input_report",
-            "device_key": "hid-ack05-1",
-            "packet": { "report_id": 2, "payload": [2, 240, b2, b3, 0] }
+            "device_key": "ble-ack05-uuid",
+            "packet": { "report_id": 2, "payload": [2, 240, b2, b3, 0, 0, 0, 0, 0, 0] }
         }));
         ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
-        ipc.send_event("host_hid_event", json!({
+        ipc.send_event("host_ble_event", json!({
             "kind": "input_report",
-            "device_key": "hid-ack05-1",
-            "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0] }
+            "device_key": "ble-ack05-uuid",
+            "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0, 0, 0, 0, 0, 0] }
         }));
         ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     }
-    ipc.send_event("host_hid_event", json!({
+    ipc.send_event("host_ble_event", json!({
         "kind": "input_report",
-        "device_key": "hid-ack05-1",
-        "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 1] }
+        "device_key": "ble-ack05-uuid",
+        "packet": { "report_id": 2, "payload": [2, 240, 0, 0, 0, 0, 0, 1, 0, 0] }
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("button_clicked", json!({ "action_id": "learn_next" }));
     ipc.recv_until(timeout, |f| {
-        f["method"] == "set_settings_pane" && !f["payload"].to_string().contains("onboarding_wizard_section")
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("learn_start_btn")
     });
     assert!(dir.join("devices").join("xppen-ack05.json").exists());
 

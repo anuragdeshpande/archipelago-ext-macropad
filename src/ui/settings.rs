@@ -1,10 +1,10 @@
-use crate::engine::active_layer;
+use crate::engine::active_profile;
 use crate::learning::{CoverageAuditReport, LearningPhase};
 use crate::model::{ControlKind, DeviceConfig, DeviceDefinition, MacroPadConfig};
 use crate::ui::builders::{btn_group, btn_item, disclosure, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
-use crate::ui::keymap::{build_interactive_key_map_node, inject_interactive_key_maps};
-use crate::ui::onboarding::{build_onboarding_section, OnboardingState};
+use crate::ui::keymap::{build_profile_key_map_node, inject_interactive_key_maps};
+use crate::ui::onboarding::{build_calibration_nodes, OnboardingState};
 use archipelago_sdk::sdui::{
     ButtonNode, ButtonStyle, CalloutNode, ExtensionHeaderNode, LayoutAlignment, LayoutAxis,
     MetricRowNode, NavigationLinkNode, PermissionItem, SDUINode, TextNode, TextStyle, Tone,
@@ -22,6 +22,9 @@ pub struct DeviceRenderEntry<'a> {
     pub has_blueprint: bool,
     pub selected_control_id: &'a str,
     pub active_control_ids: &'a [String],
+    pub active_dial_direction: Option<&'a str>,
+    pub draft_profile_name: &'a str,
+    pub draft_profile_bundle_id: &'a str,
 }
 
 /// Full input state used to render the contextual SDUI v2 Settings pane.
@@ -38,9 +41,20 @@ pub struct SettingsRenderState<'a> {
     pub scan_status: Option<&'a str>,
     pub diagnostics_logs: &'a [String],
     pub exported_json_preview: Option<&'a str>,
+    pub running_apps: &'a [(String, String)],
+    pub folder_stacks: &'a HashMap<(String, String), Vec<String>>,
 }
 
-/// Builds the typed contextual `SDUINode` settings tree with collapsed per-device sub-panel items.
+impl SettingsRenderState<'_> {
+    pub fn folder_stack_for(&self, device_id: &str, profile_id: &str) -> Vec<String> {
+        self.folder_stacks
+            .get(&(device_id.to_string(), profile_id.to_string()))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
+/// Builds the typed contextual `SDUINode` settings tree with collapsed per-device & per-app sub-panels.
 pub fn build_settings_pane(state: &SettingsRenderState<'_>) -> SDUINode {
     let perms = [
         ("accessibility", "Dispatches keyboard shortcuts, mouse events, media keys, and system actions to the foreground app."),
@@ -72,9 +86,7 @@ pub fn build_settings_pane(state: &SettingsRenderState<'_>) -> SDUINode {
 
     let mut children = vec![header];
     if state.config.enabled {
-        if state.onboarding.active {
-            children.push(build_onboarding_section(state));
-        } else if state.entries.is_empty() && !state.offline_preview {
+        if state.entries.is_empty() && !state.offline_preview {
             children.extend(build_disconnected_sections(state));
         } else {
             children.push(build_devices_list_section(state));
@@ -151,8 +163,11 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
             let bat = entry.battery_percent.map(|p| {
                 if entry.is_charging { format!(" · {p}% ⚡") } else { format!(" · {p}%") }
             }).unwrap_or_default();
-            let bound_count = active_layer(cfg).map(|l| l.bindings.len()).unwrap_or(0);
-            let subtitle = format!("{} · {} controls · {bound_count} bound{bat}", entry.transport_label, dev.controls.len());
+            let active_prof_name = active_profile(cfg).map(|p| p.name.as_str()).unwrap_or("Global");
+            let subtitle = format!(
+                "{} · {} · {} profile(s){bat}",
+                entry.transport_label, active_prof_name, cfg.profiles.len()
+            );
             let badge = if !entry.has_blueprint {
                 "Unmapped"
             } else if cfg.enabled {
@@ -169,7 +184,7 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                 tint_color: cfg.enabled.then(|| "#0DFDCA".into()),
                 badge_text: Some(badge.into()),
                 destination_title: dev.name.clone(),
-                destination_nodes: build_device_subpanel_nodes(entry, state.config.hold_threshold_ms),
+                destination_nodes: build_device_subpanel_nodes(state, entry),
             })
         })
         .collect();
@@ -194,7 +209,7 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
     let (title, subtitle) = if state.attached_count == 0 {
         ("Offline Blueprint Preview", Some("No physical hardware connected — select any blueprint to configure profiles offline."))
     } else {
-        ("Connected Devices", Some("All connected devices run simultaneously. Select a device to configure its keys and backlight."))
+        ("Connected Devices", Some("All connected devices run simultaneously. Select a device to configure application profiles and controls."))
     };
 
     section("connected_devices_section", title, subtitle, children)
@@ -202,9 +217,18 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
 
 fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
     let mut tools_children = vec![
+        SDUINode::NavigationLink(NavigationLinkNode {
+            id: "learn_unknown_device".into(),
+            title: "Teach Unknown Device".into(),
+            subtitle: Some("Discover & calibrate any unrecognized USB or Bluetooth controller.".into()),
+            icon: Some("plus.magnifyingglass".into()),
+            tint_color: None,
+            badge_text: None,
+            destination_title: "Teach Unknown Device".into(),
+            destination_nodes: build_calibration_nodes(state, None),
+        }),
         btn_group("config_io_buttons", vec![
             btn_item("export_cfg_btn", "Export Config JSON", Some("square.and.arrow.up"), "export_config", ButtonStyle::Default),
-            btn_item("learn_open_btn", "Teach Unknown Device", Some("plus.magnifyingglass"), "start_open_learning", ButtonStyle::Default),
             btn_item("reset_cfg_btn", "Reset All Devices", Some("arrow.counterclockwise"), "reset_defaults", ButtonStyle::Destructive),
         ]),
     ];
@@ -226,7 +250,7 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
         toggle(
             "live_activity_toasts_toggle",
             "Live Activity Mode Toasts",
-            Some("Show Notch/Island confirmation when switching banks or dial modes."),
+            Some("Show Notch/Island confirmation when switching profiles, banks, or dial modes."),
             Some("rectangle.topthird.inset.filled"),
             state.config.show_live_activity_toasts,
             "live_activity_toasts",
@@ -242,24 +266,30 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
     ])
 }
 
-/// Builds the full SDUI v2 Settings payload JSON, embedding `interactive_key_map` inside every device sub-panel.
+/// Builds the full SDUI v2 Settings payload JSON, embedding `interactive_key_map` inside every profile sub-panel.
 pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
     let mut json = serde_json::to_value(build_settings_pane(state)).unwrap_or(Value::Null);
-    if state.config.enabled && !state.onboarding.active && !state.entries.is_empty() {
+    if state.config.enabled && !state.entries.is_empty() {
         let mut maps = HashMap::new();
         for entry in state.entries {
             if !entry.device_config.enabled {
                 continue;
             }
-            let key_map = build_interactive_key_map_node(
-                entry.definition,
-                active_layer(entry.device_config),
-                Some(entry.selected_control_id),
-                entry.active_control_ids,
-                entry.device_config.orientation_degrees,
-                state.config.show_all_labels,
-            );
-            maps.insert(entry.definition.id.clone(), key_map);
+            for profile in &entry.device_config.profiles {
+                let fstack = state.folder_stack_for(&entry.definition.id, &profile.id);
+                let key_map = build_profile_key_map_node(
+                    entry.definition,
+                    profile,
+                    &fstack,
+                    Some(entry.selected_control_id),
+                    entry.active_control_ids,
+                    entry.active_dial_direction,
+                    entry.device_config.orientation_degrees,
+                    state.config.show_all_labels,
+                    state.config.hold_threshold_ms,
+                );
+                maps.insert(format!("{}:{}", entry.definition.id, profile.id), key_map);
+            }
         }
         inject_interactive_key_maps(&mut json, &maps);
     }

@@ -54,6 +54,9 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
         }
     });
 
+    let mut poll_tick = tokio::time::interval(std::time::Duration::from_millis(140));
+    poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
     loop {
         tokio::select! {
             inbound = in_rx.recv() => {
@@ -98,6 +101,15 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
                     let msg = command_to_ipc(cmd)?;
                     write_message(&mut writer, &msg).await?;
                 }
+            }
+            _ = poll_tick.tick() => {
+                extension.on_event(
+                    ExtensionEvent::Custom {
+                        event_name: "__poll_tick".to_string(),
+                        payload: serde_json::Value::Null,
+                    },
+                    &mut ctx,
+                ).await;
             }
         }
     }

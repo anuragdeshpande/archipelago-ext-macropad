@@ -12,6 +12,7 @@ pub enum EngineOutcome {
     DispatchAction(ActionKind),
     LayerSwitched { layer_id: String, layer_name: String },
     DialModeSwitched { mode_id: String, mode_name: String },
+    FolderChanged { path: Vec<String> },
 }
 
 #[derive(Debug, Clone)]
@@ -23,26 +24,53 @@ struct PendingPress {
 }
 
 /// Per-device mapping engine resolving normalized events into actions, layers,
-/// dual-function tap/hold states, dial modes, and per-app profiles.
+/// dual-function tap/hold states, dial modes, nested folders, and per-app profiles.
 #[derive(Debug, Default)]
 pub struct ActionEngine {
     pending_presses: HashMap<String, PendingPress>,
+    folder_stack: Vec<String>,
 }
 
 impl ActionEngine {
     pub fn new() -> Self { Self::default() }
     pub fn pending_count(&self) -> usize { self.pending_presses.len() }
+    pub fn folder_stack(&self) -> &[String] { &self.folder_stack }
 
-    /// Switches `dev_cfg.active_profile_id` to match `app_identifier`, falling back to `"global"`.
+    pub fn enter_folder(&mut self, folder_id: impl Into<String>) {
+        let id = folder_id.into();
+        if !id.is_empty() && self.folder_stack.last().map(String::as_str) != Some(id.as_str()) {
+            self.folder_stack.push(id);
+        }
+    }
+
+    pub fn pop_folder(&mut self) -> bool {
+        self.folder_stack.pop().is_some()
+    }
+
+    pub fn reset_folders(&mut self) {
+        self.folder_stack.clear();
+    }
+
+    /// Switches `dev_cfg.active_profile_id` to match `bundle_id` (falling back to `app_name`), or `"global"`.
     pub fn set_frontmost_app(&mut self, app_identifier: Option<&str>, dev_cfg: &mut DeviceConfig) -> bool {
-        let target_id = app_identifier
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .and_then(|app| {
-                dev_cfg.profiles.iter()
-                    .find(|p| p.app_identifier.as_deref().is_some_and(|id| id.eq_ignore_ascii_case(app)))
-                    .map(|p| p.id.clone())
+        self.set_frontmost_app_with_name(app_identifier, None, dev_cfg)
+    }
+
+    pub fn set_frontmost_app_with_name(
+        &mut self,
+        bundle_id: Option<&str>,
+        app_name: Option<&str>,
+        dev_cfg: &mut DeviceConfig,
+    ) -> bool {
+        let b_norm = bundle_id.map(str::trim).filter(|s| !s.is_empty());
+        let n_norm = app_name.map(str::trim).filter(|s| !s.is_empty());
+        let target_id = dev_cfg.profiles.iter()
+            .find(|p| {
+                let Some(ref id) = p.app_identifier else { return false; };
+                b_norm.is_some_and(|b| id.eq_ignore_ascii_case(b))
+                    || n_norm.is_some_and(|n| id.eq_ignore_ascii_case(n) || p.name.eq_ignore_ascii_case(n))
             })
+            .map(|p| p.id.clone())
             .unwrap_or_else(|| "global".into());
 
         if dev_cfg.active_profile_id == target_id || !dev_cfg.profiles.iter().any(|p| p.id == target_id) {
@@ -50,6 +78,7 @@ impl ActionEngine {
         }
         dev_cfg.active_profile_id = target_id;
         self.pending_presses.clear();
+        self.folder_stack.clear();
         true
     }
 
@@ -90,7 +119,7 @@ impl ActionEngine {
         let mut outcomes = Vec::new();
         match event {
             NormalizedInputEvent::ButtonDown { control_id } => {
-                if let Some(binding) = active_binding(dev_cfg, control_id).cloned() {
+                if let Some(binding) = active_binding(dev_cfg, &self.folder_stack, control_id).cloned() {
                     if let Some(hold_action) = binding.hold_action {
                         self.pending_presses.insert(control_id.clone(), PendingPress {
                             pressed_at_ms: now_ms,
@@ -124,7 +153,7 @@ impl ActionEngine {
                 }
             }
             NormalizedInputEvent::TouchTap { control_id } => {
-                if let Some(binding) = active_binding(dev_cfg, control_id).cloned() {
+                if let Some(binding) = active_binding(dev_cfg, &self.folder_stack, control_id).cloned() {
                     self.execute_action(binding.primary_action, dev_cfg, &mut outcomes);
                 }
             }
@@ -132,17 +161,30 @@ impl ActionEngine {
         outcomes
     }
 
-    fn execute_action(&self, action: ActionKind, dev_cfg: &mut DeviceConfig, outcomes: &mut Vec<EngineOutcome>) {
+    fn execute_action(&mut self, action: ActionKind, dev_cfg: &mut DeviceConfig, outcomes: &mut Vec<EngineOutcome>) {
         match action {
             ActionKind::Disabled | ActionKind::ToggleCheatSheet => {}
             ActionKind::SwitchLayer { target_layer_id } => {
                 if let Some((layer_id, layer_name)) = switch_layer(dev_cfg, target_layer_id.as_deref()) {
+                    self.folder_stack.clear();
                     outcomes.push(EngineOutcome::LayerSwitched { layer_id, layer_name });
                 }
             }
             ActionKind::SwitchDialMode { target_mode_id } => {
                 if let Some((mode_id, mode_name)) = switch_dial_mode(dev_cfg, target_mode_id.as_deref()) {
                     outcomes.push(EngineOutcome::DialModeSwitched { mode_id, mode_name });
+                }
+            }
+            ActionKind::OpenFolder { folder_id, .. } => {
+                let exists = active_profile(dev_cfg).is_some_and(|p| p.folders.contains_key(&folder_id));
+                if exists {
+                    self.enter_folder(folder_id);
+                    outcomes.push(EngineOutcome::FolderChanged { path: self.folder_stack.clone() });
+                }
+            }
+            ActionKind::FolderBack => {
+                if self.pop_folder() {
+                    outcomes.push(EngineOutcome::FolderChanged { path: self.folder_stack.clone() });
                 }
             }
             other => outcomes.push(EngineOutcome::DispatchAction(other)),
@@ -164,8 +206,26 @@ pub fn active_layer(dev_cfg: &DeviceConfig) -> Option<&LayerDefinition> {
     p.layers.iter().find(|l| l.id == p.active_layer_id).or_else(|| p.layers.first())
 }
 
-fn active_binding<'a>(dev_cfg: &'a DeviceConfig, control_id: &str) -> Option<&'a ControlBinding> {
-    active_layer(dev_cfg)?.bindings.iter().find(|b| b.control_id == control_id)
+pub fn active_bindings_for_profile<'a>(profile: &'a AppProfile, folder_stack: &[String]) -> Option<&'a [ControlBinding]> {
+    if let Some(folder_id) = folder_stack.last() {
+        if let Some(folder) = profile.folders.get(folder_id) {
+            return Some(&folder.bindings);
+        }
+    }
+    profile
+        .layers
+        .iter()
+        .find(|l| l.id == profile.active_layer_id)
+        .or_else(|| profile.layers.first())
+        .map(|l| l.bindings.as_slice())
+}
+
+pub fn active_bindings<'a>(dev_cfg: &'a DeviceConfig, folder_stack: &[String]) -> Option<&'a [ControlBinding]> {
+    active_bindings_for_profile(active_profile(dev_cfg)?, folder_stack)
+}
+
+fn active_binding<'a>(dev_cfg: &'a DeviceConfig, folder_stack: &[String], control_id: &str) -> Option<&'a ControlBinding> {
+    active_bindings(dev_cfg, folder_stack)?.iter().find(|b| b.control_id == control_id)
 }
 
 fn active_dial_mode(dev_cfg: &DeviceConfig) -> Option<&DialModeDefinition> {
@@ -217,6 +277,11 @@ pub fn action_to_ipc(action: &ActionKind) -> Option<(&'static str, Value)> {
         },
         ActionKind::LaunchApp { app_identifier } => ("launch_app", json!({ "app_identifier": app_identifier })),
         ActionKind::OpenUrl { url } => ("open_external_url", json!({ "url": url })),
-        ActionKind::SwitchLayer { .. } | ActionKind::SwitchDialMode { .. } | ActionKind::ToggleCheatSheet | ActionKind::Disabled => return None,
+        ActionKind::SwitchLayer { .. }
+        | ActionKind::SwitchDialMode { .. }
+        | ActionKind::OpenFolder { .. }
+        | ActionKind::FolderBack
+        | ActionKind::ToggleCheatSheet
+        | ActionKind::Disabled => return None,
     })
 }

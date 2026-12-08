@@ -56,8 +56,22 @@ pub enum ActionKind {
     SwitchDialMode {
         target_mode_id: Option<String>,
     },
+    OpenFolder {
+        folder_id: String,
+        name: String,
+    },
+    FolderBack,
     ToggleCheatSheet,
     Disabled,
+}
+
+/// Nested button page opened when pressing an `OpenFolder` key (e.g. on Elgato Stream Deck).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FolderDefinition {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub bindings: Vec<ControlBinding>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -141,6 +155,8 @@ pub struct AppProfile {
     pub layers: Vec<LayerDefinition>,
     #[serde(default)]
     pub dial_modes: Vec<DialModeDefinition>,
+    #[serde(default)]
+    pub folders: BTreeMap<String, FolderDefinition>,
 }
 
 /// Per-device configuration so multiple physical macropads run independently at the same time.

@@ -220,3 +220,61 @@ fn atomic_storage_export_import_and_v2_device_migration() {
     assert!(reset.devices.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unlimited_nested_folders_and_app_name_profile_matching() {
+    use archipelago_macropad::engine::active_bindings;
+    use archipelago_macropad::model::FolderDefinition;
+
+    let bp = streamdeck_mk2_blueprint();
+    let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
+    {
+        let root_profile = &mut dev_cfg.profiles[0];
+        root_profile.layers[0].bindings.push(ControlBinding {
+            control_id: "k2".into(),
+            custom_label: Some("Level 1".into()),
+            primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Level 1".into() },
+            hold_action: None,
+        });
+        root_profile.folders.insert("f1".into(), FolderDefinition {
+            id: "f1".into(),
+            name: "Level 1".into(),
+            bindings: vec![
+                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), primary_action: ActionKind::FolderBack, hold_action: None },
+                ControlBinding { control_id: "k3".into(), custom_label: Some("Level 2".into()), primary_action: ActionKind::OpenFolder { folder_id: "f2".into(), name: "Level 2".into() }, hold_action: None },
+            ],
+        });
+        root_profile.folders.insert("f2".into(), FolderDefinition {
+            id: "f2".into(),
+            name: "Level 2".into(),
+            bindings: vec![
+                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), primary_action: ActionKind::FolderBack, hold_action: None },
+                ControlBinding { control_id: "k4".into(), custom_label: Some("Deep Mute".into()), primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None },
+            ],
+        });
+    }
+
+    let mut engine = ActionEngine::new();
+    let o1 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k2".into() }, 10, true, 350, &mut dev_cfg);
+    assert_eq!(o1, vec![EngineOutcome::FolderChanged { path: vec!["f1".into()] }]);
+
+    let o2 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k3".into() }, 20, true, 350, &mut dev_cfg);
+    assert_eq!(o2, vec![EngineOutcome::FolderChanged { path: vec!["f1".into(), "f2".into()] }]);
+    assert_eq!(active_bindings(&dev_cfg, engine.folder_stack()).unwrap().len(), 2);
+
+    let deep_fire = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k4".into() }, 30, true, 350, &mut dev_cfg);
+    assert_eq!(deep_fire, vec![EngineOutcome::DispatchAction(ActionKind::MediaControl { command: MediaCommand::Mute })]);
+
+    let pop1 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k1".into() }, 40, true, 350, &mut dev_cfg);
+    assert_eq!(pop1, vec![EngineOutcome::FolderChanged { path: vec!["f1".into()] }]);
+    let pop2 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k1".into() }, 50, true, 350, &mut dev_cfg);
+    assert_eq!(pop2, vec![EngineOutcome::FolderChanged { path: vec![] }]);
+    assert!(engine.folder_stack().is_empty());
+
+    // Matching by localized app_name works even if bundle_id is omitted
+    dev_cfg.profiles.push(preset_profile_for_device("xcode", &ack05_blueprint()).unwrap());
+    engine.enter_folder("f1");
+    assert!(engine.set_frontmost_app_with_name(None, Some("Xcode"), &mut dev_cfg));
+    assert_eq!(dev_cfg.active_profile_id, "xcode");
+    assert!(engine.folder_stack().is_empty());
+}

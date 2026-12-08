@@ -1,6 +1,7 @@
-use crate::devices::ack05::ACK05_BLE_HID_SERVICE_UUID;
+use crate::devices::ack05::{ACK05_BLE_HID_SERVICE_UUID, ACK05_BLE_VENDOR_SERVICE_UUID};
 use crate::engine::{switch_dial_mode, switch_layer};
 use crate::extension::{MacroPadState, SyncMask};
+use crate::extension_profile_actions::parse_profile_scope;
 use crate::learning::{LearningPhase, LearningSession};
 use crate::model::{
     preset_profile_for_device, ActionKind, ControlKind, DeviceConfig, MediaCommand, MouseOperation,
@@ -9,7 +10,7 @@ use crate::model::{
 use crate::transport::HardwareTransportCommand;
 use crate::ui::{build_dial_mode_live_activity, build_layer_live_activity};
 use archipelago_sdk::traits::Context;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Splits a scoped per-device action identifier (`"dev:<device_id>:<sub_action>"`).
 pub fn parse_device_action(action_id: &str) -> Option<(&str, &str)> {
@@ -21,6 +22,9 @@ pub fn parse_device_action(action_id: &str) -> Option<(&str, &str)> {
 impl MacroPadState {
     pub async fn handle_value_changed(&mut self, action_id: &str, value: Value, ctx: &Context) -> SyncMask {
         if let Some((dev_id, sub)) = parse_device_action(action_id) {
+            if let Some((prof_id, tail)) = parse_profile_scope(sub) {
+                return self.handle_profile_value(dev_id, prof_id, tail, &value);
+            }
             return self.handle_device_value_changed(dev_id, sub, value, ctx).await;
         }
         match action_id {
@@ -93,80 +97,34 @@ impl MacroPadState {
                     return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
-            "select_profile" => {
-                if let Some(id) = value.as_str() {
-                    let cfg = self.config.ensure_device_config(&dev_def);
-                    if cfg.profiles.iter().any(|p| p.id == id) {
-                        cfg.active_profile_id = id.into();
-                        return SyncMask::ALL;
-                    }
-                }
-            }
-            "select_layer" => {
-                let cfg = self.config.ensure_device_config(&dev_def);
-                if let Some((lid, lname)) = value.as_str().and_then(|id| switch_layer(cfg, Some(id))) {
-                    if self.config.show_live_activity_toasts {
-                        ctx.update_live_activity(build_layer_live_activity(&lid, &lname)).await;
-                    }
-                    return SyncMask::ALL;
-                }
-            }
-            "select_dial_mode" => {
-                let cfg = self.config.ensure_device_config(&dev_def);
-                if let Some((mid, mname)) = value.as_str().and_then(|id| switch_dial_mode(cfg, Some(id))) {
-                    if self.config.show_live_activity_toasts {
-                        ctx.update_live_activity(build_dial_mode_live_activity(&mid, &mname)).await;
-                    }
-                    return SyncMask::CONFIG_AND_SURFACES;
-                }
-            }
             "hold_threshold_ms" => {
                 if let Some(ms) = value.as_f64() {
                     self.config.hold_threshold_ms = ms.clamp(100.0, 2000.0).round() as u64;
                     return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
-            "edit_control_label" => {
-                if let Some(label) = value.as_str() {
-                    let trimmed = label.trim().to_string();
-                    self.mutate_binding(dev_id, |b| b.custom_label = (!trimmed.is_empty()).then_some(trimmed));
-                    return SyncMask::ALL;
+            "pick_app_profile_template" => {
+                if let Some(bid) = value.as_str() {
+                    let name = self.running_apps.iter()
+                        .find(|(id, _)| id.eq_ignore_ascii_case(bid))
+                        .map(|(_, n)| n.clone())
+                        .unwrap_or_else(|| bid.rsplit('.').next().unwrap_or(bid).to_string());
+                    self.draft_new_profiles.insert(dev_id.into(), (name, bid.into()));
+                    return SyncMask::SURFACES;
                 }
             }
-            "edit_control_action_kind" => {
-                if let Some(kind_id) = value.as_str() {
-                    let action = Self::default_action_for_kind(kind_id);
-                    self.mutate_binding(dev_id, |b| b.primary_action = action);
-                    return SyncMask::ALL;
+            "draft_profile_name" => {
+                if let Some(name) = value.as_str() {
+                    let entry = self.draft_new_profiles.entry(dev_id.into()).or_default();
+                    entry.0 = name.into();
+                    return SyncMask::NONE;
                 }
             }
-            "edit_control_media_cmd" => {
-                if let Some(cmd) = value.as_str().and_then(parse_media_command) {
-                    self.mutate_binding(dev_id, |b| b.primary_action = ActionKind::MediaControl { command: cmd });
-                    return SyncMask::ALL;
-                }
-            }
-            "edit_control_mouse_op" => {
-                if let Some(op) = value.as_str().and_then(parse_mouse_op) {
-                    self.mutate_binding(dev_id, |b| b.primary_action = ActionKind::Mouse { operation: op });
-                    return SyncMask::ALL;
-                }
-            }
-            "edit_control_system_op" => {
-                if let Some(op) = value.as_str().and_then(parse_system_op) {
-                    self.mutate_binding(dev_id, |b| b.primary_action = ActionKind::SystemAction { action: op });
-                    return SyncMask::ALL;
-                }
-            }
-            "edit_control_target" => {
-                if let Some(target) = value.as_str() {
-                    let val = target.trim().to_string();
-                    self.mutate_binding(dev_id, |b| match &mut b.primary_action {
-                        ActionKind::LaunchApp { app_identifier } => *app_identifier = val,
-                        ActionKind::OpenUrl { url } => *url = val,
-                        _ => {}
-                    });
-                    return SyncMask::CONFIG_AND_SURFACES;
+            "draft_profile_bundle_id" => {
+                if let Some(bid) = value.as_str() {
+                    let entry = self.draft_new_profiles.entry(dev_id.into()).or_default();
+                    entry.1 = bid.into();
+                    return SyncMask::NONE;
                 }
             }
             _ => {}
@@ -176,6 +134,9 @@ impl MacroPadState {
 
     pub async fn handle_button_clicked(&mut self, action_id: &str, ctx: &Context) -> SyncMask {
         if let Some((dev_id, sub)) = parse_device_action(action_id) {
+            if let Some((prof_id, tail)) = parse_profile_scope(sub) {
+                return self.handle_profile_button(dev_id, prof_id, tail);
+            }
             return self.handle_device_button_clicked(dev_id, sub, ctx).await;
         }
 
@@ -184,10 +145,11 @@ impl MacroPadState {
                 let cmds = [
                     HardwareTransportCommand::RescanDevices,
                     HardwareTransportCommand::StartBleScan {
-                        service_uuids: vec![ACK05_BLE_HID_SERVICE_UUID.into()],
+                        service_uuids: vec![ACK05_BLE_VENDOR_SERVICE_UUID.into(), ACK05_BLE_HID_SERVICE_UUID.into()],
                     },
                 ];
                 self.send_transport_commands(&cmds, ctx).await;
+                ctx.send_raw_event("desktop_query_running_apps", json!({ "request_id": "scan-apps" })).await;
                 let attached_len = self.transports.attached_devices().len();
                 self.scan_status = Some(if attached_len == 0 {
                     "Scanning USB & Bluetooth devices… Ensure Input Monitoring and Bluetooth permissions are granted above.".into()
@@ -196,6 +158,10 @@ impl MacroPadState {
                 });
                 self.log_trace("SCAN hardware rescan + BLE scan requested");
                 SyncMask::SURFACES
+            }
+            "refresh_running_apps" => {
+                ctx.send_raw_event("desktop_query_running_apps", json!({ "request_id": "refresh-apps" })).await;
+                SyncMask::NONE
             }
             "toggle_offline_preview" => {
                 self.offline_preview = !self.offline_preview;
@@ -251,6 +217,7 @@ impl MacroPadState {
                 if let Ok(defaults) = self.store.reset_to_defaults() {
                     self.config = defaults;
                     self.exported_json_preview = None;
+                    self.editor_folder_stacks.clear();
                     self.log_trace("CONFIG reset to clean defaults");
                     SyncMask::ALL
                 } else {
@@ -286,6 +253,7 @@ impl MacroPadState {
             return SyncMask::NONE;
         }
         match sub {
+            "add_app_profile" => self.add_application_profile(dev_id),
             "start_learning" => {
                 self.onboarding.active = true;
                 self.onboarding.step = 3;
@@ -295,6 +263,7 @@ impl MacroPadState {
             }
             "reset_device" => {
                 self.config.devices.insert(dev_id.to_string(), DeviceConfig::clean_for_device(&dev_def));
+                self.editor_folder_stacks.retain(|(d, _), _| d != dev_id);
                 self.log_trace(format!("RESET device bindings for {dev_id}"));
                 SyncMask::ALL
             }
@@ -325,7 +294,7 @@ impl MacroPadState {
     }
 }
 
-fn parse_media_command(id: &str) -> Option<MediaCommand> {
+pub fn parse_media_command(id: &str) -> Option<MediaCommand> {
     Some(match id {
         "play_pause" => MediaCommand::PlayPause,
         "next_track" => MediaCommand::NextTrack,
@@ -337,7 +306,7 @@ fn parse_media_command(id: &str) -> Option<MediaCommand> {
     })
 }
 
-fn parse_mouse_op(id: &str) -> Option<MouseOperation> {
+pub fn parse_mouse_op(id: &str) -> Option<MouseOperation> {
     Some(match id {
         "left_click" => MouseOperation::LeftClick,
         "right_click" => MouseOperation::RightClick,
@@ -349,7 +318,7 @@ fn parse_mouse_op(id: &str) -> Option<MouseOperation> {
     })
 }
 
-fn parse_system_op(id: &str) -> Option<SystemOperation> {
+pub fn parse_system_op(id: &str) -> Option<SystemOperation> {
     Some(match id {
         "mission_control" => SystemOperation::MissionControl,
         "app_expose" => SystemOperation::AppExpose,

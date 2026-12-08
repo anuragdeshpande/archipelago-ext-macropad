@@ -55,6 +55,11 @@ pub enum HardwareTransportEvent {
     BleStateChanged {
         state: String,
     },
+    BleReady {
+        device_key: String,
+        #[serde(default)]
+        service_uuids: Vec<String>,
+    },
     SleepWakeRecovered,
 }
 

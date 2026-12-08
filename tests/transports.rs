@@ -186,3 +186,53 @@ fn deduplicates_multi_collection_hid_and_prefers_hid_over_generic_ble_uuid() {
     assert!(mgr.select_device("hid-0fd9-0080-00114000-000c"));
     assert_eq!(mgr.active_device_key(), Some("hid-0fd9-0080-00114000-000c"));
 }
+
+#[test]
+fn parses_ble_ready_and_upgrades_ble_hid_collection_to_gatt_ble() {
+    let ready = parse_host_event(
+        "host_ble_event",
+        &serde_json::json!({
+            "kind": "ble_ready",
+            "device_key": "ble-abc",
+            "service_uuids": ["FFE0", "180F"]
+        }),
+    )
+    .expect("parse ble_ready");
+    assert_eq!(
+        ready,
+        HardwareTransportEvent::BleReady {
+            device_key: "ble-abc".into(),
+            service_uuids: vec!["FFE0".into(), "180F".into()],
+        }
+    );
+
+    let mut mgr = TransportManager::new();
+    mgr.handle_event(&HardwareTransportEvent::DeviceAttached {
+        device: HardwareDeviceInfo {
+            device_key: "hid-28bd-0202-00000001-0001".into(),
+            name: "Shortcut Remote".into(),
+            vendor_id: 0x28BD,
+            product_id: 0x0202,
+            usage_page: Some(0x0001),
+            usage: Some(0x02),
+            transport: TransportKind::BluetoothLe,
+            service_uuids: vec![],
+            firmware_version: None,
+        },
+    });
+    mgr.handle_event(&HardwareTransportEvent::DeviceAttached {
+        device: HardwareDeviceInfo {
+            device_key: "ble-abc".into(),
+            name: "Shortcut Remote".into(),
+            vendor_id: 0,
+            product_id: 0,
+            usage_page: None,
+            usage: None,
+            transport: TransportKind::BluetoothLe,
+            service_uuids: vec!["FFE0".into()],
+            firmware_version: None,
+        },
+    });
+    assert_eq!(mgr.attached_devices().len(), 1);
+    assert_eq!(mgr.active_device_key(), Some("ble-abc"));
+}

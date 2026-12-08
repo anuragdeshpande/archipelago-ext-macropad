@@ -16,49 +16,66 @@ fn has_jpeg_marker(bytes: &[u8], marker: u8) -> bool {
 fn ack05_driver_emits_init_decodes_all_12_controls_and_passes_learn_mode_zero_gaps() {
     let mut drv = Ack05Driver::new();
     let usb_cmds = drv.init_commands("dev-usb", TransportKind::UsbWirelessDongle);
-    assert_eq!(usb_cmds.len(), 1);
+    assert_eq!(usb_cmds.len(), 2);
     assert!(matches!(
         &usb_cmds[0],
+        HardwareTransportCommand::SendHidOutputReport { report_id: 0x02, payload, .. }
+        if payload[1] == 0xB0 && payload[2] == 0x04
+    ));
+    assert!(matches!(
+        &usb_cmds[1],
         HardwareTransportCommand::SendHidOutputReport { report_id: 0x02, payload, .. }
         if payload[1] == 0xB4 && payload[2] == 0x01
     ));
 
-    let ble_cmds = drv.init_commands("dev-ble", TransportKind::BluetoothLe);
+    let ble_cmds = drv.init_commands("ble-1234", TransportKind::BluetoothLe);
+    assert_eq!(ble_cmds.len(), 2);
+    assert!(matches!(&ble_cmds[0], HardwareTransportCommand::ConnectBleDevice { .. }));
     assert!(matches!(
-        &ble_cmds[0],
-        HardwareTransportCommand::WriteBleCharacteristic { .. }
+        &ble_cmds[1],
+        HardwareTransportCommand::WriteBleCharacteristic { service_uuid, characteristic_uuid, payload, with_response: false, .. }
+        if service_uuid == "FFE0" && characteristic_uuid == "0001" && payload[..3] == [0x02, 0xB0, 0x04]
     ));
 
     for idx in 0..11 {
         let b2 = if idx < 8 { 1u8 << idx } else { 0 };
         let b3 = if idx >= 8 { 1u8 << (idx - 8) } else { 0 };
-        let down = drv.decode_report(0x02, &[0x02, 0xF0, b2, b3, 0x00]);
+        let down = drv.decode_report(0x02, &[0x02, 0xF0, b2, b3, 0, 0, 0, 0, 0, 0]);
         assert_eq!(down.events, vec![NormalizedInputEvent::ButtonDown { control_id: format!("k{}", idx + 1) }]);
-        let up = drv.decode_report(0x02, &[0x02, 0xF0, 0x00, 0x00, 0x00]);
+        let up = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0, 0, 0]);
         assert_eq!(up.events, vec![NormalizedInputEvent::ButtonUp { control_id: format!("k{}", idx + 1) }]);
     }
 
-    let cw = drv.decode_report(0x02, &[0x02, 0xF0, 0x00, 0x00, 0x01]);
+    // Wheel rotates on byte 7 (0x01 CW, 0x02/0xFF CCW) + active dial pulse direction feedback
+    let cw = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0x01, 0, 0]);
     assert_eq!(cw.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: 1 }]);
-    let ccw = drv.decode_report(0x02, &[0x02, 0xF0, 0x00, 0x00, 0xFF]);
+    assert_eq!(drv.active_dial_direction(), Some("cw"));
+    let ccw = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0x02, 0, 0]);
     assert_eq!(ccw.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: -1 }]);
+    assert_eq!(drv.active_dial_direction(), Some("ccw"));
+    let ccw_ff = drv.decode_report(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0xFF, 0, 0]);
+    assert_eq!(ccw_ff.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: -1 }]);
 
     let bat = drv.decode_report(0x02, &[0x02, 0xF2, 85, 1, 0]);
     assert_eq!(bat.battery_percent, Some(85));
     assert_eq!(bat.is_charging, Some(true));
 
+    // Firmware raw-mode init ack [0x02, 0xB0, 0x01, ...] must NOT trigger a phantom K1 press
+    let ack = drv.decode_report(0x02, &[0x02, 0xB0, 0x01, 0, 0, 0, 0, 0, 0, 0]);
+    assert!(ack.events.is_empty());
+
     let bp = ack05_blueprint();
     let mut session = LearningSession::from_blueprint(&bp);
-    session.record_baseline(0x02, &[0x02, 0xF0, 0x00, 0x00, 0x00]);
+    session.record_baseline(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0, 0, 0]);
     for idx in 0..11 {
         session.advance_next();
         let b2 = if idx < 8 { 1u8 << idx } else { 0 };
         let b3 = if idx >= 8 { 1u8 << (idx - 8) } else { 0 };
-        session.ingest_frame(0x02, &[0x02, 0xF0, b2, b3, 0x00]);
-        session.ingest_frame(0x02, &[0x02, 0xF0, 0x00, 0x00, 0x00]);
+        session.ingest_frame(0x02, &[0x02, 0xF0, b2, b3, 0, 0, 0, 0, 0, 0]);
+        session.ingest_frame(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0, 0, 0]);
     }
     session.advance_next();
-    session.ingest_frame(0x02, &[0x02, 0xF0, 0x00, 0x00, 0x01]);
+    session.ingest_frame(0x02, &[0x02, 0xF0, 0, 0, 0, 0, 0, 0x01, 0, 0]);
     assert_eq!(session.advance_next(), &LearningPhase::Completed);
     let audit = session.audit_coverage_with_options(&bp, true);
     assert!(!audit.has_gaps());
@@ -148,6 +165,24 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
         HardwareTransportCommand::SendHidOutputReport { report_id: 0x02, payload, .. }
         if payload.len() == 1024 && payload[1] == 0x07 && payload[2] == 0
     ));
+
+    // Folder & Back keys render cleanly into JPEG tiles too
+    let folder_bindings = vec![
+        ControlBinding {
+            control_id: "k1".into(),
+            custom_label: Some("Back".into()),
+            primary_action: ActionKind::FolderBack,
+            hold_action: None,
+        },
+        ControlBinding {
+            control_id: "k2".into(),
+            custom_label: Some("Audio".into()),
+            primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Audio".into() },
+            hold_action: None,
+        },
+    ];
+    let folder_cmds = mk2.render_bindings_commands("sd-1", &folder_bindings, &streamdeck_mk2_blueprint());
+    assert!(folder_cmds.len() >= 15);
 
     // Sibling models
     assert_eq!(StreamDeckDriver::for_pid(STREAMDECK_MINI_PID).unwrap().blueprint().controls.len(), 6);

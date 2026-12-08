@@ -1,4 +1,4 @@
-use crate::model::{DeviceDefinition, LayerDefinition, NormalizedInputEvent, TransportKind};
+use crate::model::{ControlBinding, DeviceDefinition, LayerDefinition, NormalizedInputEvent, TransportKind};
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand};
 
 /// Output produced by decoding a raw HID/BLE packet in a `DeviceDriver`.
@@ -31,6 +31,11 @@ pub trait DeviceDriver: Send + Sync {
     /// Returns currently depressed physical control IDs.
     fn active_control_ids(&self) -> Vec<String>;
 
+    /// Optional active rotation direction (`"cw"` or `"ccw"`) for rotary encoder pulse feedback.
+    fn active_dial_direction(&self) -> Option<&'static str> {
+        None
+    }
+
     /// Applies user-calibrated signatures (from Learn Mode) onto this driver's active normalizer.
     fn apply_calibrated_definition(&mut self, _device: DeviceDefinition) {}
 
@@ -43,13 +48,23 @@ pub trait DeviceDriver: Send + Sync {
         Vec::new()
     }
 
-    /// Builds transport commands to refresh per-key LCD graphics when layer/app switches.
-    fn render_layer_commands(
+    /// Builds transport commands to refresh per-key LCD graphics from a flat binding slice (layer or folder).
+    fn render_bindings_commands(
         &self,
         _device_key: &str,
-        _layer: &LayerDefinition,
+        _bindings: &[ControlBinding],
         _device: &DeviceDefinition,
     ) -> Vec<HardwareTransportCommand> {
         Vec::new()
+    }
+
+    /// Builds transport commands to refresh per-key LCD graphics when layer/app switches.
+    fn render_layer_commands(
+        &self,
+        device_key: &str,
+        layer: &LayerDefinition,
+        device: &DeviceDefinition,
+    ) -> Vec<HardwareTransportCommand> {
+        self.render_bindings_commands(device_key, &layer.bindings, device)
     }
 }

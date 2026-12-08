@@ -1,5 +1,12 @@
 use jpeg_encoder::{ColorType, Encoder};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TileGlyph {
+    None,
+    Folder,
+    Back,
+}
+
 /// Encodes a clean-room Stream Deck LCD key tile into a Baseline YCbCr JPEG, rotated 180° for hardware orientation.
 pub fn render_key_tile_jpeg(
     size_px: u16,
@@ -7,6 +14,18 @@ pub fn render_key_tile_jpeg(
     key_number: usize,
     is_bound: bool,
     accent_rgb: [u8; 3],
+) -> Vec<u8> {
+    render_key_tile_with_glyph(size_px, label, key_number, is_bound, accent_rgb, TileGlyph::None)
+}
+
+/// Encodes a clean-room Stream Deck LCD key tile with optional folder or back-arrow glyph.
+pub fn render_key_tile_with_glyph(
+    size_px: u16,
+    label: &str,
+    key_number: usize,
+    is_bound: bool,
+    accent_rgb: [u8; 3],
+    glyph: TileGlyph,
 ) -> Vec<u8> {
     let size = usize::from(size_px.max(32));
     let mut rgb = vec![0u8; size * size * 3];
@@ -28,11 +47,26 @@ pub fn render_key_tile_jpeg(
         }
     }
 
-    let trimmed = label.trim();
-    if is_bound && !trimmed.is_empty() {
-        draw_wrapped_text(&mut rgb, size, trimmed, [0xF5, 0xF7, 0xFA]);
-    } else {
-        draw_centered_text(&mut rgb, size, size / 2 - 4, &key_number.to_string(), [0x58, 0x5C, 0x66], 1);
+    match glyph {
+        TileGlyph::Folder => {
+            draw_folder_glyph(&mut rgb, size, size / 2 - 11, accent_rgb);
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                draw_wrapped_text_at(&mut rgb, size, size / 2 + 6, trimmed, [0xF5, 0xF7, 0xFA]);
+            }
+        }
+        TileGlyph::Back => {
+            draw_back_glyph(&mut rgb, size, size / 2 - 11, accent_rgb);
+            draw_centered_text(&mut rgb, size, size / 2 + 8, "BACK", [0xF5, 0xF7, 0xFA], 1);
+        }
+        TileGlyph::None => {
+            let trimmed = label.trim();
+            if is_bound && !trimmed.is_empty() {
+                draw_wrapped_text_at(&mut rgb, size, 0, trimmed, [0xF5, 0xF7, 0xFA]);
+            } else {
+                draw_centered_text(&mut rgb, size, size / 2 - 4, &key_number.to_string(), [0x58, 0x5C, 0x66], 1);
+            }
+        }
     }
 
     // Stream Deck MK.2/v2/XL/Plus LCD panels are mounted upside-down; rotate 180° before JPEG encoding.
@@ -51,7 +85,29 @@ pub fn render_key_tile_jpeg(
     jpeg
 }
 
-fn draw_wrapped_text(rgb: &mut [u8], size: usize, text: &str, color: [u8; 3]) {
+fn fill_rect(rgb: &mut [u8], size: usize, x0: usize, y0: usize, w: usize, h: usize, color: [u8; 3]) {
+    for py in y0..y0.saturating_add(h).min(size) {
+        for px in x0..x0.saturating_add(w).min(size) {
+            let i = (py * size + px) * 3;
+            rgb[i..i + 3].copy_from_slice(&color);
+        }
+    }
+}
+
+fn draw_folder_glyph(rgb: &mut [u8], size: usize, y0: usize, color: [u8; 3]) {
+    let x0 = size / 2 - 11;
+    fill_rect(rgb, size, x0, y0, 9, 3, color);
+    fill_rect(rgb, size, x0, y0 + 3, 22, 12, color);
+}
+
+fn draw_back_glyph(rgb: &mut [u8], size: usize, y0: usize, color: [u8; 3]) {
+    let cx = size / 2;
+    fill_rect(rgb, size, cx - 7, y0 + 5, 14, 3, color);
+    fill_rect(rgb, size, cx - 9, y0 + 4, 4, 5, color);
+    fill_rect(rgb, size, cx - 5, y0 + 2, 4, 9, color);
+}
+
+fn draw_wrapped_text_at(rgb: &mut [u8], size: usize, forced_y: usize, text: &str, color: [u8; 3]) {
     let words: Vec<&str> = text.split_whitespace().collect();
     let max_chars = ((size.saturating_sub(10)) / 6).max(4);
     let mut lines: Vec<String> = Vec::new();
@@ -72,10 +128,10 @@ fn draw_wrapped_text(rgb: &mut [u8], size: usize, text: &str, color: [u8; 3]) {
     if lines.is_empty() {
         lines.push(text.chars().take(max_chars).collect());
     }
-    let scale = if lines.iter().all(|l| l.len() * 12 <= size.saturating_sub(10)) && lines.len() == 1 { 2 } else { 1 };
+    let scale = if forced_y == 0 && lines.iter().all(|l| l.len() * 12 <= size.saturating_sub(10)) && lines.len() == 1 { 2 } else { 1 };
     let line_h = 8 * scale;
     let total_h = lines.len() * line_h;
-    let start_y = size.saturating_sub(total_h) / 2;
+    let start_y = if forced_y > 0 { forced_y } else { size.saturating_sub(total_h) / 2 };
     for (i, line) in lines.iter().enumerate() {
         draw_centered_text(rgb, size, start_y + i * line_h, line, color, scale);
     }

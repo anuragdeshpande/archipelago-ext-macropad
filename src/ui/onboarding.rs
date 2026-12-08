@@ -1,4 +1,5 @@
 use crate::learning::LearningPhase;
+use crate::model::DeviceDefinition;
 use crate::ui::builders::{btn_group, btn_item, progress, section};
 use crate::ui::SettingsRenderState;
 use archipelago_sdk::sdui::{ButtonStyle, SDUINode, TextNode, TextStyle, Tone};
@@ -11,65 +12,102 @@ pub struct OnboardingState {
     pub device_id: Option<String>,
 }
 
-/// Builds the focused Calibration / Learn Mode section shown only when explicitly started for a device.
-pub fn build_onboarding_section(state: &SettingsRenderState<'_>) -> SDUINode {
-    let target_name = state.learning_device.map(|d| d.name.as_str()).unwrap_or("Macropad");
-    let total_controls = state.learning_device.map(|d| d.controls.len()).unwrap_or(1).max(1);
-    let prompt_msg = match state.learning_phase {
-        LearningPhase::CapturingBaseline => "Do not touch any buttons. Click Capture Baseline to record the idle packet.".into(),
-        LearningPhase::AwaitingControl { prompt, control_id, .. } => format!("{prompt} ({control_id})"),
-        LearningPhase::Completed => "All queued controls verified.".into(),
-        LearningPhase::Idle => "Ready to calibrate.".into(),
+/// Builds the Calibration / Learn Mode sub-panel nodes hosted inside a `NavigationLinkNode`
+/// so native Settings Back navigation returns directly to the parent device or Preferences page.
+pub fn build_calibration_nodes(
+    state: &SettingsRenderState<'_>,
+    device: Option<&DeviceDefinition>,
+) -> Vec<SDUINode> {
+    let target = state.learning_device.or(device);
+    let target_name = target.map(|d| d.name.as_str()).unwrap_or("Macropad");
+    let total_controls = target.map(|d| d.controls.len()).unwrap_or(1).max(1);
+    let active_for_target = state.onboarding.active
+        && target.map(|d| d.id.as_str()) == state.onboarding.device_id.as_deref();
+
+    let (prompt_msg, count) = if active_for_target {
+        let msg = match state.learning_phase {
+            LearningPhase::CapturingBaseline => {
+                "Do not touch any buttons. Click Capture Baseline to record the idle packet.".into()
+            }
+            LearningPhase::AwaitingControl { prompt, control_id, .. } => {
+                format!("{prompt} ({control_id})")
+            }
+            LearningPhase::Completed => "All queued controls verified.".into(),
+            LearningPhase::Idle => "Ready to calibrate.".into(),
+        };
+        (msg, state.learned_count)
+    } else {
+        ("Click Start Calibration to record the idle packet and verify every control.".into(), 0)
     };
-    let zero_gaps = state.audit_report.map(|a| !a.has_gaps()).unwrap_or(false);
+    let zero_gaps = active_for_target && state.audit_report.is_some_and(|a| !a.has_gaps());
 
     let mut children = vec![progress(
         "learn_progress",
         &format!("Calibrate · {target_name}"),
-        state.learned_count as f64,
+        count as f64,
         total_controls as f64,
         prompt_msg,
         if zero_gaps { Tone::Success } else { Tone::Accent },
     )];
 
-    if let Some(report) = state.audit_report {
-        let summary = if report.has_gaps() {
-            format!(
-                "Verified: {} · Missing: {} · Collisions: {}",
-                report.verified_control_ids.len(),
-                report.missing_control_ids.join(", "),
-                report.duplicate_signature_controls.len()
-            )
-        } else {
-            format!("Zero gaps! All {} controls verified.", report.verified_control_ids.len())
-        };
-        children.push(SDUINode::Text(TextNode::new("learn_gap_summary", summary).style(TextStyle::Secondary)));
+    if active_for_target {
+        if let Some(report) = state.audit_report {
+            let summary = if report.has_gaps() {
+                format!(
+                    "Verified: {} · Missing: {} · Collisions: {}",
+                    report.verified_control_ids.len(),
+                    report.missing_control_ids.join(", "),
+                    report.duplicate_signature_controls.len()
+                )
+            } else {
+                format!("Zero gaps! All {} controls verified.", report.verified_control_ids.len())
+            };
+            children.push(SDUINode::Text(
+                TextNode::new("learn_gap_summary", summary).style(TextStyle::Secondary),
+            ));
+        }
     }
 
-    let in_baseline = matches!(state.learning_phase, LearningPhase::CapturingBaseline | LearningPhase::Idle);
-    children.push(btn_group("learn_controls_btns", vec![
-        btn_item(
-            "learn_baseline_btn",
-            "Capture Baseline",
-            Some("waveform"),
-            "learn_capture_baseline",
-            if in_baseline { ButtonStyle::Prominent } else { ButtonStyle::Default },
-        ),
-        btn_item(
-            "learn_next_btn",
-            "Next Control",
-            Some("forward.fill"),
-            "learn_next",
-            if in_baseline { ButtonStyle::Default } else { ButtonStyle::Prominent },
-        ),
-        btn_item("learn_finish_btn", "Done", Some("checkmark.circle"), "onboarding_finish", ButtonStyle::Default),
-        btn_item("learn_cancel_btn", "Cancel", None, "cancel_learning", ButtonStyle::Default),
-    ]));
+    let start_action = device
+        .map(|d| format!("dev:{}:start_learning", d.id))
+        .unwrap_or_else(|| "start_open_learning".into());
 
-    section(
+    let buttons = if !active_for_target {
+        vec![btn_item(
+            "learn_start_btn",
+            "Start Calibration",
+            Some("waveform.path.ecg"),
+            &start_action,
+            ButtonStyle::Prominent,
+        )]
+    } else {
+        let in_baseline = matches!(state.learning_phase, LearningPhase::CapturingBaseline | LearningPhase::Idle);
+        vec![
+            btn_item(
+                "learn_baseline_btn",
+                "Capture Baseline",
+                Some("waveform"),
+                "learn_capture_baseline",
+                if in_baseline { ButtonStyle::Prominent } else { ButtonStyle::Default },
+            ),
+            btn_item(
+                "learn_next_btn",
+                "Next Control",
+                Some("forward.fill"),
+                "learn_next",
+                if in_baseline { ButtonStyle::Default } else { ButtonStyle::Prominent },
+            ),
+            btn_item("learn_finish_btn", "Save Calibration", Some("checkmark.circle"), "onboarding_finish", ButtonStyle::Default),
+            btn_item("learn_cancel_btn", "Reset Calibration", None, "cancel_learning", ButtonStyle::Default),
+        ]
+    };
+
+    children.push(btn_group("learn_controls_btns", buttons));
+
+    vec![section(
         "onboarding_wizard_section",
         "Control Calibration",
-        Some("Capture idle state, then trigger each physical button or dial one by one."),
+        Some("Use the Back button in the toolbar to return to your device configuration at any time."),
         children,
-    )
+    )]
 }

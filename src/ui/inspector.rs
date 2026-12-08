@@ -1,30 +1,20 @@
 use crate::model::{
-    ActionKind, ControlDefinition, ControlKind, DeviceDefinition, LayerDefinition, MediaCommand,
-    MouseOperation, SystemOperation,
+    ActionKind, AppProfile, ControlBinding, ControlDefinition, ControlKind, DeviceDefinition,
+    DialModeDefinition, MediaCommand, MouseOperation, SystemOperation,
 };
-use crate::ui::builders::{disclosure, opt, picker, section, text_input};
-use crate::ui::keymap::short_action_label;
-use archipelago_sdk::sdui::{SDUINode, ShortcutRecorderNode, StepperNode};
+use crate::ui::builders::{btn_item, opt, picker, text_input};
+use crate::ui::keymap::{short_action_label, InteractiveKeyMapPopoverTab};
+use archipelago_sdk::sdui::{
+    ButtonGroupNode, ButtonNode, ButtonStyle, LayoutAlignment, SDUINode, ShortcutRecorderNode,
+    StepperNode,
+};
 
-fn scoped(device_id: &str, suffix: &str) -> String {
-    format!("dev:{device_id}:{suffix}")
+fn pscope(device_id: &str, profile_id: &str, ctrl_id: &str, suffix: &str) -> String {
+    format!("dev:{device_id}:prof:{profile_id}:ctrl:{ctrl_id}:{suffix}")
 }
 
-/// Builds the Selected Control Binding Inspector scoped to a single physical device.
-pub fn build_control_inspector_section(
-    device: &DeviceDefinition,
-    hold_threshold_ms: u64,
-    ctrl: &ControlDefinition,
-    layer: Option<&LayerDefinition>,
-) -> SDUINode {
-    let dev_id = &device.id;
-    let has_rotary = device.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder);
-    let binding = layer.and_then(|l| l.bindings.iter().find(|b| b.control_id == ctrl.id));
-    let custom_label = binding.and_then(|b| b.custom_label.as_deref()).unwrap_or("");
-    let primary = binding.map(|b| &b.primary_action).unwrap_or(&ActionKind::Disabled);
-    let hold_summary = binding.and_then(|b| b.hold_action.as_ref()).map(short_action_label).unwrap_or_else(|| "None".into());
-
-    let action_kind_id = match primary {
+fn action_kind_id(action: &ActionKind) -> &'static str {
+    match action {
         ActionKind::Shortcut { .. } => "shortcut",
         ActionKind::MediaControl { .. } => "media",
         ActionKind::Mouse { .. } => "mouse",
@@ -33,10 +23,23 @@ pub fn build_control_inspector_section(
         ActionKind::SwitchDialMode { .. } => "switch_dial_mode",
         ActionKind::LaunchApp { .. } => "launch_app",
         ActionKind::OpenUrl { .. } => "open_url",
+        ActionKind::OpenFolder { .. } => "open_folder",
+        ActionKind::FolderBack => "folder_back",
         ActionKind::Macro { .. } => "macro",
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "disabled",
-    };
+    }
+}
 
+fn build_action_config_nodes(
+    dev_id: &str,
+    prof_id: &str,
+    ctrl_id: &str,
+    prefix: &str,
+    kind_label: &str,
+    action: &ActionKind,
+    include_folder_actions: bool,
+    has_rotary: bool,
+) -> Vec<SDUINode> {
     let mut kind_list = vec![
         ("disabled", "Unassigned"),
         ("shortcut", "Keyboard Shortcut"),
@@ -50,21 +53,30 @@ pub fn build_control_inspector_section(
     if has_rotary {
         kind_list.insert(6, ("switch_dial_mode", "Cycle Dial Mode"));
     }
-    let action_options = kind_list.into_iter().map(|(id, title)| opt(id, title, None, None, false)).collect();
+    if include_folder_actions {
+        kind_list.push(("open_folder", "Open Folder"));
+        kind_list.push(("folder_back", "Back / Up Folder"));
+    }
+    let opts = kind_list.into_iter().map(|(id, title)| opt(id, title, None, None, false)).collect();
+    let mut nodes = vec![picker(
+        &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_kind_picker")),
+        kind_label,
+        Some(&short_action_label(action)),
+        Some("bolt.fill"),
+        action_kind_id(action),
+        opts,
+        &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_kind")),
+        None,
+    )];
 
-    let mut children = vec![
-        text_input(&scoped(dev_id, "control_label_input"), "Custom Key Label", custom_label, Some(&ctrl.label), false, &scoped(dev_id, "edit_control_label"), true),
-        picker(&scoped(dev_id, "control_action_kind_picker"), "Primary Action", Some(&short_action_label(primary)), Some("bolt.fill"), action_kind_id, action_options, &scoped(dev_id, "edit_control_action_kind"), None),
-    ];
-
-    match primary {
+    match action {
         ActionKind::Shortcut { .. } => {
-            children.push(SDUINode::ShortcutRecorder(ShortcutRecorderNode {
-                id: scoped(dev_id, "control_shortcut_recorder"),
+            nodes.push(SDUINode::ShortcutRecorder(ShortcutRecorderNode {
+                id: pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_shortcut_rec")),
                 label: "Record Shortcut".into(),
-                subtitle: Some("Click to capture a keyboard shortcut for this control.".into()),
+                subtitle: Some(short_action_label(action)),
                 shortcut: None,
-                action_id: scoped(dev_id, "edit_control_shortcut"),
+                action_id: pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_shortcut")),
                 allow_double_tap: false,
                 allow_clear: true,
                 info_text: None,
@@ -79,7 +91,7 @@ pub fn build_control_inspector_section(
                 MediaCommand::VolumeDown => "volume_down",
                 MediaCommand::Mute => "mute",
             };
-            let opts = [
+            let mopts = [
                 ("play_pause", "Play / Pause"),
                 ("next_track", "Next Track"),
                 ("previous_track", "Previous Track"),
@@ -87,7 +99,16 @@ pub fn build_control_inspector_section(
                 ("volume_down", "Volume Down"),
                 ("mute", "Mute Audio"),
             ].into_iter().map(|(id, lbl)| opt(id, lbl, None, None, false)).collect();
-            children.push(picker(&scoped(dev_id, "media_cmd_picker"), "Media Command", None, Some("speaker.wave.2"), cur, opts, &scoped(dev_id, "edit_control_media_cmd"), None));
+            nodes.push(picker(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_media_picker")),
+                "Media Command",
+                None,
+                Some("speaker.wave.2"),
+                cur,
+                mopts,
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_media")),
+                None,
+            ));
         }
         ActionKind::Mouse { operation } => {
             let cur = match operation {
@@ -98,17 +119,26 @@ pub fn build_control_inspector_section(
                 MouseOperation::ScrollUp => "scroll_up",
                 MouseOperation::ScrollDown => "scroll_down",
             };
-            let opts = [
+            let mopts = [
                 ("left_click", "Left Click"),
                 ("right_click", "Right Click"),
                 ("double_click", "Double Click"),
                 ("scroll_up", "Scroll Up"),
                 ("scroll_down", "Scroll Down"),
             ].into_iter().map(|(id, lbl)| opt(id, lbl, None, None, false)).collect();
-            children.push(picker(&scoped(dev_id, "mouse_op_picker"), "Mouse Operation", None, Some("computermouse"), cur, opts, &scoped(dev_id, "edit_control_mouse_op"), None));
+            nodes.push(picker(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_mouse_picker")),
+                "Mouse Operation",
+                None,
+                Some("computermouse"),
+                cur,
+                mopts,
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_mouse")),
+                None,
+            ));
         }
-        ActionKind::SystemAction { action } => {
-            let cur = match action {
+        ActionKind::SystemAction { action: op } => {
+            let cur = match op {
                 SystemOperation::MissionControl => "mission_control",
                 SystemOperation::AppExpose => "app_expose",
                 SystemOperation::ShowDesktop => "show_desktop",
@@ -116,43 +146,156 @@ pub fn build_control_inspector_section(
                 SystemOperation::DisplayBrightnessUp => "brightness_up",
                 SystemOperation::DisplayBrightnessDown => "brightness_down",
             };
-            let opts = [
+            let sopts = [
                 ("mission_control", "Mission Control / Task View"),
                 ("app_expose", "App Exposé"),
                 ("show_desktop", "Show Desktop"),
             ].into_iter().map(|(id, lbl)| opt(id, lbl, None, None, false)).collect();
-            children.push(picker(&scoped(dev_id, "system_op_picker"), "System Action", None, Some("macwindow"), cur, opts, &scoped(dev_id, "edit_control_system_op"), None));
+            nodes.push(picker(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_system_picker")),
+                "System Action",
+                None,
+                Some("macwindow"),
+                cur,
+                sopts,
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_system")),
+                None,
+            ));
         }
         ActionKind::LaunchApp { app_identifier } => {
-            children.push(text_input(&scoped(dev_id, "control_target_input"), "Target Application ID", app_identifier, Some("com.apple.Terminal"), false, &scoped(dev_id, "edit_control_target"), true));
+            nodes.push(text_input(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_target_input")),
+                "Target Application ID",
+                app_identifier,
+                Some("com.apple.Terminal"),
+                false,
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_target")),
+                true,
+            ));
         }
         ActionKind::OpenUrl { url } => {
-            children.push(text_input(&scoped(dev_id, "control_target_input"), "Target URL", url, Some("https://..."), false, &scoped(dev_id, "edit_control_target"), true));
+            nodes.push(text_input(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_target_input")),
+                "Target URL",
+                url,
+                Some("https://..."),
+                false,
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_target")),
+                true,
+            ));
+        }
+        ActionKind::OpenFolder { folder_id, name } => {
+            nodes.push(text_input(
+                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_folder_name_input")),
+                "Folder Name",
+                name,
+                Some("Utilities"),
+                false,
+                &pscope(dev_id, prof_id, ctrl_id, "folder_name"),
+                true,
+            ));
+            nodes.push(SDUINode::Button(
+                ButtonNode::new(
+                    pscope(dev_id, prof_id, ctrl_id, &format!("open_folder_editor:{folder_id}")),
+                    format!("Open \"{name}\" in Editor"),
+                    format!("dev:{dev_id}:prof:{prof_id}:enter_folder:{folder_id}"),
+                )
+                .icon("folder.badge.gearshape")
+                .style(ButtonStyle::Prominent),
+            ));
         }
         _ => {}
     }
 
-    if ctrl.kind == ControlKind::Button {
-        children.push(disclosure(
-            &scoped(dev_id, "hold_action_group"),
-            "Dual-Function Tap / Hold",
-            Some(format!("Hold Action: {hold_summary} · {hold_threshold_ms}ms")),
-            "timer",
-            vec![SDUINode::Stepper(StepperNode {
-                id: scoped(dev_id, "hold_threshold_stepper"),
-                label: "Hold Threshold".into(),
-                subtitle: Some("Presses held longer trigger the secondary action.".into()),
-                value: hold_threshold_ms as f64,
-                min: 150.0,
-                max: 1200.0,
-                step: 50.0,
-                unit: Some("ms".into()),
-                precision: 0,
-                action_id: scoped(dev_id, "hold_threshold_ms"),
-                is_disabled: false,
-            })],
-        ));
+    nodes
+}
+
+/// Builds the non-dismissable contextual tabbed popover tabs for a single physical control.
+pub fn build_control_popover_tabs(
+    device: &DeviceDefinition,
+    profile: &AppProfile,
+    ctrl: &ControlDefinition,
+    binding: Option<&ControlBinding>,
+    hold_threshold_ms: u64,
+) -> Vec<InteractiveKeyMapPopoverTab> {
+    let dev_id = &device.id;
+    let prof_id = &profile.id;
+    let has_rotary = device.controls.iter().any(|c| c.kind == ControlKind::RotaryEncoder);
+    let allow_folders = device.controls.len() > 2;
+
+    if ctrl.kind == ControlKind::RotaryEncoder {
+        let mode: Option<&DialModeDefinition> = profile
+            .dial_modes
+            .iter()
+            .find(|d| d.id == profile.active_dial_mode_id)
+            .or_else(|| profile.dial_modes.first());
+        let dial_opts = profile
+            .dial_modes
+            .iter()
+            .map(|d| opt(&d.id, &d.name, None, Some("dial.low"), false))
+            .collect();
+        let mut dial_nodes = vec![picker(
+            &pscope(dev_id, prof_id, &ctrl.id, "dial_mode_picker"),
+            "Dial Mode",
+            None,
+            Some("dial.high"),
+            mode.map(|m| m.id.as_str()).unwrap_or("w1"),
+            dial_opts,
+            &format!("dev:{dev_id}:prof:{prof_id}:select_dial_mode"),
+            None,
+        )];
+        if let Some(m) = mode {
+            dial_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "dial_cw", "Clockwise (CW)", &m.clockwise_action, false, false));
+            dial_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "dial_ccw", "Counter-Clockwise (CCW)", &m.counter_clockwise_action, false, false));
+        }
+        return vec![InteractiveKeyMapPopoverTab {
+            id: "dial".into(),
+            title: "Dial Mode".into(),
+            icon: Some("dial.high".into()),
+            nodes: dial_nodes,
+        }];
     }
 
-    section(&scoped(dev_id, "control_inspector_section"), &format!("Key Binding · {}", ctrl.label), None, children)
+    let custom_label = binding.and_then(|b| b.custom_label.as_deref()).unwrap_or("");
+    let primary = binding.map(|b| &b.primary_action).unwrap_or(&ActionKind::Disabled);
+    let hold_action = binding.and_then(|b| b.hold_action.as_ref()).unwrap_or(&ActionKind::Disabled);
+
+    let mut single_nodes = vec![text_input(
+        &pscope(dev_id, prof_id, &ctrl.id, "label_input"),
+        "Key Label",
+        custom_label,
+        Some(&ctrl.label),
+        false,
+        &pscope(dev_id, prof_id, &ctrl.id, "label"),
+        true,
+    )];
+    single_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "primary", "Single Press Action", primary, allow_folders, has_rotary));
+    if !matches!(primary, ActionKind::Disabled) {
+        single_nodes.push(SDUINode::ButtonGroup(ButtonGroupNode {
+            id: pscope(dev_id, prof_id, &ctrl.id, "clear_btn_group"),
+            buttons: vec![btn_item(&pscope(dev_id, prof_id, &ctrl.id, "clear_btn"), "Clear Primary Action", Some("xmark.circle"), &pscope(dev_id, prof_id, &ctrl.id, "clear_primary"), ButtonStyle::Destructive)],
+            spacing: 8.0,
+            alignment: LayoutAlignment::Leading,
+        }));
+    }
+
+    let mut dual_nodes = build_action_config_nodes(dev_id, prof_id, &ctrl.id, "hold", "Hold Action", hold_action, false, has_rotary);
+    dual_nodes.push(SDUINode::Stepper(StepperNode {
+        id: pscope(dev_id, prof_id, &ctrl.id, "hold_threshold_stepper"),
+        label: "Hold Threshold".into(),
+        subtitle: Some("Presses held longer trigger the Hold action.".into()),
+        value: hold_threshold_ms as f64,
+        min: 150.0,
+        max: 1200.0,
+        step: 50.0,
+        unit: Some("ms".into()),
+        precision: 0,
+        action_id: format!("dev:{dev_id}:hold_threshold_ms"),
+        is_disabled: false,
+    }));
+
+    vec![
+        InteractiveKeyMapPopoverTab { id: "single".into(), title: "Single Press".into(), icon: Some("hand.tap".into()), nodes: single_nodes },
+        InteractiveKeyMapPopoverTab { id: "dual".into(), title: "Dual Function".into(), icon: Some("timer".into()), nodes: dual_nodes },
+    ]
 }
