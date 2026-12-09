@@ -158,12 +158,6 @@ fn parse_and_migrate_config(raw: &str) -> Result<MacroPadConfig, StorageError> {
     if config.hold_threshold_ms < 100 {
         config.hold_threshold_ms = 100;
     }
-    config.overlay_popover_edge = match config.overlay_popover_edge.trim().to_ascii_lowercase().as_str() {
-        "bottom" => "bottom".into(),
-        "left" => "left".into(),
-        "right" => "right".into(),
-        _ => "top".into(),
-    };
     Ok(config)
 }
 

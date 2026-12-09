@@ -207,14 +207,8 @@ pub struct MacroPadConfig {
     pub hold_threshold_ms: u64,
     #[serde(default)]
     pub onboarding_completed: bool,
-    #[serde(default = "default_overlay_popover_edge")]
-    pub overlay_popover_edge: String,
     #[serde(default)]
     pub devices: BTreeMap<String, DeviceConfig>,
-}
-
-fn default_overlay_popover_edge() -> String {
-    "top".into()
 }
 
 impl Default for MacroPadConfig {
@@ -226,7 +220,6 @@ impl Default for MacroPadConfig {
             show_live_activity_toasts: true,
             hold_threshold_ms: default_hold_threshold_ms(),
             onboarding_completed: false,
-            overlay_popover_edge: default_overlay_popover_edge(),
             devices: BTreeMap::new(),
         }
     }

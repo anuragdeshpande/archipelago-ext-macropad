@@ -321,7 +321,6 @@ pub fn build_overlay_spec_json(
     active_dial_direction: Option<&str>,
     dial_rotation_degrees: Option<f64>,
     hold_threshold_ms: u64,
-    popover_edge: &str,
     dock_catalog: &[DockWidgetKeyDescriptor],
     dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> Value {
@@ -351,7 +350,6 @@ pub fn build_overlay_spec_json(
         "dismiss_action_id": format!("overlay_dismiss:{}", device.id),
         "physical_width_mm": device.physical_width_mm,
         "physical_height_mm": device.physical_height_mm,
-        "popover_edge": popover_edge,
         "key_map": payload
     })
 }

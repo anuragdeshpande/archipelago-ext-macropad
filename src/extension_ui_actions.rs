@@ -49,18 +49,6 @@ impl MacroPadState {
                     return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
-            "overlay_popover_edge" => {
-                if let Some(edge) = value.as_str() {
-                    let normalized = match edge.trim().to_ascii_lowercase().as_str() {
-                        "bottom" => "bottom",
-                        "left" => "left",
-                        "right" => "right",
-                        _ => "top",
-                    };
-                    self.config.overlay_popover_edge = normalized.to_string();
-                    return SyncMask::CONFIG_AND_SURFACES;
-                }
-            }
             "import_config" => {
                 if let Some(raw) = value.as_str() {
                     match self.store.import_config_json(raw) {

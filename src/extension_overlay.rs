@@ -81,7 +81,6 @@ impl MacroPadState {
             dial_dir,
             dial_degrees,
             self.config.hold_threshold_ms,
-            &self.config.overlay_popover_edge,
             &self.dock_widget_catalog,
             &self.dock_widget_previews,
         );

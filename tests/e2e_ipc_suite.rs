@@ -364,12 +364,6 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
         "value": "90"
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
-    ipc.send_event("value_changed", json!({
-        "control_id": "edge",
-        "action_id": "overlay_popover_edge",
-        "value": "bottom"
-    }));
-    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
     ipc.send_event("host_frontmost_app_changed", json!({
         "bundle_id": "com.apple.dt.Xcode",
         "app_name": "Xcode",
@@ -460,7 +454,6 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     assert_eq!(overlay_open["payload"]["dismiss_action_id"], "overlay_dismiss:xppen-ack05");
     assert_eq!(overlay_open["payload"]["physical_width_mm"], json!(127.55));
     assert_eq!(overlay_open["payload"]["physical_height_mm"], json!(70.49));
-    assert_eq!(overlay_open["payload"]["popover_edge"], "bottom");
     assert_eq!(overlay_open["payload"]["breadcrumb"], json!(["Xcode"]));
     assert_eq!(overlay_open["payload"]["can_go_back"], false);
 

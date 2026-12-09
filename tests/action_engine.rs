@@ -175,7 +175,6 @@ fn atomic_storage_export_import_and_legacy_bank_migration() {
 
     let mut cfg = MacroPadConfig::default();
     cfg.hold_threshold_ms = 450;
-    cfg.overlay_popover_edge = "bottom".into();
     cfg.ensure_device_config(&ack05_blueprint()).profiles[0].orientation_degrees = 180;
     cfg.ensure_device_config(&streamdeck_mk2_blueprint()).display_brightness = 65;
     store.save_config(&cfg).expect("save config");
@@ -184,7 +183,6 @@ fn atomic_storage_export_import_and_legacy_bank_migration() {
     assert_eq!(loaded.device_config("xppen-ack05").unwrap().profiles[0].orientation_degrees, 180);
     assert_eq!(loaded.device_config("elgato-streamdeck-mk2").unwrap().display_brightness, 65);
     assert_eq!(loaded.hold_threshold_ms, 450);
-    assert_eq!(loaded.overlay_popover_edge, "bottom");
 
     let exported = store.export_config_json(&loaded).expect("export");
     let imported = store.import_config_json(&exported).expect("import");
@@ -394,7 +392,6 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
         None,
         None,
         350,
-        "top",
         &state.dock_widget_catalog,
         &state.dock_widget_previews,
     );

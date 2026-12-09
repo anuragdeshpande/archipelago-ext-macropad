@@ -4,7 +4,7 @@ use crate::model::{
     ControlKind, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
     DockWidgetKeyTileSnapshot, MacroPadConfig,
 };
-use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
+use crate::ui::builders::{btn_group, btn_item, disclosure, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
     build_calibration_key_map_node, build_device_appearance_node, build_profile_key_map_node,
@@ -246,16 +246,6 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
     }
     tools_children.push(build_diagnostics_disclosure(state.diagnostics_logs));
 
-    let edge_opts = [
-        ("top", "Top Edge"),
-        ("bottom", "Bottom Edge"),
-        ("left", "Left Edge"),
-        ("right", "Right Edge"),
-    ]
-    .into_iter()
-    .map(|(id, title)| opt(id, title, None, None, false))
-    .collect();
-
     section("preferences_and_tools_section", "Global Preferences & Diagnostics", None, vec![
         toggle(
             "show_all_labels_toggle",
@@ -274,16 +264,6 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
             state.config.show_live_activity_toasts,
             "live_activity_toasts",
             Some("Transient toasts pause their countdown while hovered."),
-        ),
-        picker(
-            "overlay_popover_edge_picker",
-            "Overlay Hover Popover Edge",
-            Some("Where the device title & breadcrumb popover anchors when hovering the 1:1 pad overlay."),
-            Some("rectangle.portrait.tophalf.inset.filled"),
-            &state.config.overlay_popover_edge,
-            edge_opts,
-            "overlay_popover_edge",
-            None,
         ),
         disclosure(
             "tools_disclosure",
