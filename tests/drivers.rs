@@ -156,6 +156,7 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
     let root_bindings = vec![ControlBinding {
         control_id: "k1".into(),
         custom_label: Some("Build".into()),
+        custom_icon: None,
         primary_action: ActionKind::Shortcut { key: "b".into(), modifiers: vec!["command".into()] },
         hold_action: None,
     }];
@@ -172,12 +173,14 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
         ControlBinding {
             control_id: "k1".into(),
             custom_label: Some("Back".into()),
+            custom_icon: None,
             primary_action: ActionKind::FolderBack,
             hold_action: None,
         },
         ControlBinding {
             control_id: "k2".into(),
             custom_label: Some("Audio".into()),
+            custom_icon: None,
             primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Audio".into() },
             hold_action: None,
         },
@@ -222,6 +225,7 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
     let dock_bindings = vec![ControlBinding {
         control_id: "k3".into(),
         custom_label: Some("RAM".into()),
+        custom_icon: None,
         primary_action: ActionKind::DockWidget {
             widget_id: "archipelago.perfMonitor".into(),
             tab_id: Some("ram".into()),

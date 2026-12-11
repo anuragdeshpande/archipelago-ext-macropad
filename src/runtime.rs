@@ -84,6 +84,8 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
                                         | "host_frontmost_app_changed"
                                         | "host_dock_widgets_catalog"
                                         | "host_dock_widget_previews"
+                                        | "host_icon_tiles"
+                                        | "host_desktop_response"
                                 ) {
                                     ExtensionEvent::Custom { event_name: method, payload }
                                 } else {

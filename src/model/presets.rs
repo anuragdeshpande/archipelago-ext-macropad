@@ -118,6 +118,7 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
         .map(|(cid, lbl, spec)| ControlBinding {
             control_id: (*cid).into(),
             custom_label: Some((*lbl).into()),
+            custom_icon: None,
             primary_action: spec.to_action(),
             hold_action: None,
         })

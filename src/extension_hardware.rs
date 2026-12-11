@@ -26,6 +26,16 @@ impl MacroPadState {
                 }
             }
         }
+        let vpad_ids: Vec<String> = self.config.virtual_pads.iter().map(|p| p.id.clone()).collect();
+        for vpad_id in vpad_ids {
+            if let Some(dev_cfg) = self.config.devices.get_mut(&vpad_id) {
+                let mut tmp = ActionEngine::new();
+                if tmp.set_frontmost_app_with_name(bundle_id, app_name, dev_cfg) {
+                    self.editor_folder_stacks.retain(|(d, _), _| d != &vpad_id);
+                    any_changed = true;
+                }
+            }
+        }
         if any_changed {
             self.log_trace(format!("APP -> {}", bundle_id.or(app_name).unwrap_or("unknown")));
             SyncMask::ALL
@@ -52,7 +62,12 @@ impl MacroPadState {
             }
             let fstack = self.engines.get(&key).map(ActionEngine::folder_stack).unwrap_or(&[]);
             if let Some(bindings) = active_bindings(dev_cfg, fstack) {
-                let slots = drv.render_lcd_jpegs(bindings, &bp, &self.dock_widget_previews);
+                let slots = drv.render_lcd_jpegs_with_icons(
+                    bindings,
+                    &bp,
+                    &self.dock_widget_previews,
+                    &self.custom_icon_tiles,
+                );
                 let mut cmds = Vec::new();
                 for (slot_idx, jpeg) in slots {
                     if self.last_lcd_frames.get(&(key.clone(), slot_idx)) != Some(&jpeg) {

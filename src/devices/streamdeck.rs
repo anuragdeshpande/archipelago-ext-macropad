@@ -235,6 +235,16 @@ impl DeviceDriver for StreamDeckDriver {
         device: &DeviceDefinition,
         previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
     ) -> Vec<(usize, Vec<u8>)> {
+        self.render_lcd_jpegs_with_icons(bindings, device, previews, &HashMap::new())
+    }
+
+    fn render_lcd_jpegs_with_icons(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+        icon_tiles: &HashMap<String, Vec<u8>>,
+    ) -> Vec<(usize, Vec<u8>)> {
         device
             .controls
             .iter()
@@ -279,6 +289,15 @@ impl DeviceDriver for StreamDeckDriver {
                             ),
                         );
                     }
+                    if let Some(icon_ref) = binding.custom_icon.as_deref().filter(|s| !s.trim().is_empty()) {
+                        if let Some(rgb) = icon_tiles.get(icon_ref) {
+                            if let Some(jpeg) = encode_rgb_tile_jpeg(self.spec.icon_size_px, rgb)
+                                .or_else(|| encode_rgb_tile_jpeg(72, rgb))
+                            {
+                                return (idx, jpeg);
+                            }
+                        }
+                    }
                 }
                 let (label, is_bound, accent, glyph) = match active {
                     Some(b) if matches!(b.primary_action, ActionKind::OpenFolder { .. }) => (
@@ -294,6 +313,18 @@ impl DeviceDriver for StreamDeckDriver {
                         true,
                         [0x5A, 0x9C, 0xF8],
                         TileGlyph::Back,
+                    ),
+                    Some(b) if matches!(b.primary_action, ActionKind::FolderPagePrev) => (
+                        b.custom_label.clone().unwrap_or_else(|| "< Prev".into()),
+                        true,
+                        [0x5A, 0x9C, 0xF8],
+                        TileGlyph::None,
+                    ),
+                    Some(b) if matches!(b.primary_action, ActionKind::FolderPageNext) => (
+                        b.custom_label.clone().unwrap_or_else(|| "Next >".into()),
+                        true,
+                        [0x5A, 0x9C, 0xF8],
+                        TileGlyph::None,
                     ),
                     Some(b) if !matches!(b.primary_action, ActionKind::Disabled) => (
                         b.custom_label

@@ -1,3 +1,4 @@
+use crate::engine::FolderFrame;
 use crate::extension::{MacroPadState, SyncMask};
 use crate::extension_ui_actions::{
     parse_media_command, parse_mouse_op, parse_shortcut_value, parse_system_op,
@@ -58,7 +59,12 @@ impl MacroPadState {
         let Some(dev_def) = self.device_definition_by_id(dev_id) else { return SyncMask::NONE; };
         let Some(action) = parse_shortcut_value(shortcut) else { return SyncMask::NONE; };
         match op {
-            "primary_shortcut" => self.mutate_profile_binding(&dev_def, prof_id, ctrl_id, |b, _| b.primary_action = action),
+            "primary_shortcut" => {
+                if self.guard_last_back_key(dev_id, prof_id, ctrl_id, Some(&action)) {
+                    return SyncMask::SURFACES;
+                }
+                self.mutate_profile_binding(&dev_def, prof_id, ctrl_id, |b, _| b.primary_action = action)
+            }
             "hold_shortcut" => self.mutate_profile_binding(&dev_def, prof_id, ctrl_id, |b, _| {
                 b.hold_action = (!matches!(action, ActionKind::Disabled)).then_some(action);
             }),
@@ -71,14 +77,16 @@ impl MacroPadState {
     pub fn handle_profile_button(&mut self, dev_id: &str, prof_id: &str, tail: &str) -> SyncMask {
         let Some(dev_def) = self.device_definition_by_id(dev_id) else { return SyncMask::NONE; };
         let key = (dev_id.to_string(), prof_id.to_string());
+        let notice_key = format!("{dev_id}:{prof_id}");
         if let Some(folder_id) = tail.strip_prefix("enter_folder:") {
             let exists = self.config.device_config(dev_id)
                 .and_then(|c| c.profiles.iter().find(|p| p.id == prof_id))
                 .is_some_and(|p| p.folders.contains_key(folder_id));
             if exists {
+                self.folder_notices.remove(&notice_key);
                 let stack = self.editor_folder_stacks.entry(key).or_default();
-                if stack.last().map(String::as_str) != Some(folder_id) {
-                    stack.push(folder_id.to_string());
+                if stack.last().map(|f| f.folder_id.as_str()) != Some(folder_id) {
+                    stack.push(FolderFrame { folder_id: folder_id.to_string(), page_index: 0 });
                 }
                 self.sync_active_engine_folder(dev_id, prof_id);
                 return SyncMask::LCD_AND_SURFACES;
@@ -87,6 +95,7 @@ impl MacroPadState {
         }
         match tail {
             "folder_up" => {
+                self.folder_notices.remove(&notice_key);
                 if let Some(stack) = self.editor_folder_stacks.get_mut(&key) {
                     stack.pop();
                 }
@@ -94,10 +103,27 @@ impl MacroPadState {
                 SyncMask::LCD_AND_SURFACES
             }
             "folder_root" => {
+                self.folder_notices.remove(&notice_key);
                 self.editor_folder_stacks.remove(&key);
                 self.sync_active_engine_folder(dev_id, prof_id);
                 SyncMask::LCD_AND_SURFACES
             }
+            "folder_page_prev" | "folder_page_next" => {
+                self.folder_notices.remove(&notice_key);
+                let delta: isize = if tail == "folder_page_prev" { -1 } else { 1 };
+                let page_count = self.active_folder_page_count(dev_id, prof_id);
+                if let Some(stack) = self.editor_folder_stacks.get_mut(&key) {
+                    if let Some(top) = stack.last_mut() {
+                        let max_idx = page_count.saturating_sub(1) as isize;
+                        top.page_index = (top.page_index as isize + delta).clamp(0, max_idx) as usize;
+                    }
+                }
+                self.sync_active_engine_folder(dev_id, prof_id);
+                SyncMask::LCD_AND_SURFACES
+            }
+            "folder_add_page" => self.add_folder_page(&dev_def, prof_id),
+            "folder_remove_page" => self.remove_current_folder_page(&dev_def, prof_id),
+            "folder_auto_pagination" => self.auto_place_folder_pagination(&dev_def, prof_id),
             "activate" => {
                 let cfg = self.config.ensure_device_config(&dev_def);
                 if cfg.profiles.iter().any(|p| p.id == prof_id) {
@@ -114,11 +140,15 @@ impl MacroPadState {
                 if cfg.active_profile_id == prof_id {
                     cfg.active_profile_id = "global".into();
                 }
+                self.folder_notices.remove(&notice_key);
                 self.editor_folder_stacks.remove(&key);
                 SyncMask::ALL
             }
             _ => {
                 if let Some((ctrl_id, "clear_primary")) = parse_ctrl_scope(tail) {
+                    if self.guard_last_back_key(dev_id, prof_id, ctrl_id, None) {
+                        return SyncMask::SURFACES;
+                    }
                     return self.mutate_profile_binding(&dev_def, prof_id, ctrl_id, |b, _| b.primary_action = ActionKind::Disabled);
                 }
                 SyncMask::NONE
@@ -166,6 +196,12 @@ impl MacroPadState {
                 b.custom_label = (!trimmed.is_empty()).then_some(trimmed);
             });
         }
+        if op == "icon" {
+            let trimmed = value.as_str().unwrap_or("").trim().to_string();
+            return self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
+                b.custom_icon = (!trimmed.is_empty()).then_some(trimmed);
+            });
+        }
         if op == "folder_name" {
             let new_name = value.as_str().unwrap_or("").trim().to_string();
             if new_name.is_empty() { return SyncMask::NONE; }
@@ -180,8 +216,15 @@ impl MacroPadState {
         }
         let Some((slot, field)) = split_prefix_field(op) else { return SyncMask::NONE; };
         let new_action: ActionKind = match (field, value.as_str()) {
-            ("kind", Some("open_folder")) => return self.bind_new_folder(dev_def, prof_id, ctrl_id),
+            ("kind", Some("open_folder")) => {
+                if self.guard_last_back_key(&dev_def.id, prof_id, ctrl_id, None) {
+                    return SyncMask::SURFACES;
+                }
+                return self.bind_new_folder(dev_def, prof_id, ctrl_id);
+            }
             ("kind", Some("folder_back")) => ActionKind::FolderBack,
+            ("kind", Some("folder_page_prev")) => ActionKind::FolderPagePrev,
+            ("kind", Some("folder_page_next")) => ActionKind::FolderPageNext,
             ("kind", Some("dock_widget")) => {
                 let first = self.dock_widget_catalog.first();
                 ActionKind::DockWidget {
@@ -196,6 +239,9 @@ impl MacroPadState {
             ("dock_widget", Some(raw_wid)) => {
                 let wid = raw_wid.trim().to_string();
                 let catalog = self.dock_widget_catalog.clone();
+                if self.guard_slot_back(&dev_def.id, prof_id, ctrl_id, slot, None) {
+                    return SyncMask::SURFACES;
+                }
                 return self.mutate_slot_action(dev_def, prof_id, ctrl_id, slot, |a| {
                     update_dock_widget_selection(a, &wid, &catalog);
                 });
@@ -214,6 +260,9 @@ impl MacroPadState {
             }
             _ => return SyncMask::NONE,
         };
+        if self.guard_slot_back(&dev_def.id, prof_id, ctrl_id, slot, Some(&new_action)) {
+            return SyncMask::SURFACES;
+        }
         match slot {
             "primary" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| b.primary_action = new_action),
             "hold" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
@@ -226,22 +275,31 @@ impl MacroPadState {
     }
 
     fn bind_new_folder(&mut self, dev_def: &DeviceDefinition, prof_id: &str, ctrl_id: &str) -> SyncMask {
+        let back_ctrl_id = dev_def.controls.last().map(|c| c.id.clone()).unwrap_or_else(|| "k1".into());
         let (folder_id, name) = {
             let cfg = self.config.ensure_device_config(dev_def);
             let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == prof_id) else { return SyncMask::NONE; };
-            let n = p.folders.len() + 1;
-            let folder_id = format!("folder_{n}");
+            let mut n = p.folders.len() + 1;
+            let mut folder_id = format!("folder_{n}");
+            while p.folders.contains_key(&folder_id) {
+                n += 1;
+                folder_id = format!("folder_{n}");
+            }
             let name = format!("Folder {n}");
-            p.folders.insert(folder_id.clone(), FolderDefinition {
-                id: folder_id.clone(),
-                name: name.clone(),
-                bindings: vec![ControlBinding {
-                    control_id: "k1".into(),
-                    custom_label: Some("Back".into()),
-                    primary_action: ActionKind::FolderBack,
-                    hold_action: None,
-                }],
-            });
+            p.folders.insert(
+                folder_id.clone(),
+                FolderDefinition::with_single_page(
+                    folder_id.clone(),
+                    name.clone(),
+                    vec![ControlBinding {
+                        control_id: back_ctrl_id,
+                        custom_label: Some("Back".into()),
+                        custom_icon: None,
+                        primary_action: ActionKind::FolderBack,
+                        hold_action: None,
+                    }],
+                ),
+            );
             (folder_id, name)
         };
         self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
@@ -257,12 +315,19 @@ impl MacroPadState {
         ctrl_id: &str,
         mutator: impl FnOnce(&mut ControlBinding, &mut BTreeMap<String, FolderDefinition>),
     ) -> SyncMask {
-        let folder_id = self.editor_folder_stacks.get(&(dev_def.id.clone(), prof_id.to_string())).and_then(|s| s.last().cloned());
+        self.folder_notices.remove(&format!("{}:{prof_id}", dev_def.id));
+        let top_frame = self
+            .editor_folder_stacks
+            .get(&(dev_def.id.clone(), prof_id.to_string()))
+            .and_then(|s| s.last().cloned());
         let cfg = self.config.ensure_device_config(dev_def);
         let Some(profile) = cfg.profiles.iter_mut().find(|p| p.id == prof_id) else { return SyncMask::NONE; };
         let mut folders = std::mem::take(&mut profile.folders);
-        let mut bindings = if let Some(fid) = folder_id.as_deref() {
-            folders.get_mut(fid).map(|f| std::mem::take(&mut f.bindings))
+        let mut bindings = if let Some(ref frame) = top_frame {
+            folders
+                .get_mut(&frame.folder_id)
+                .and_then(|f| f.page_bindings_mut(frame.page_index))
+                .map(std::mem::take)
         } else {
             Some(std::mem::take(&mut profile.bindings))
         };
@@ -270,14 +335,24 @@ impl MacroPadState {
             if let Some(b) = list.iter_mut().find(|b| b.control_id == ctrl_id) {
                 mutator(b, &mut folders);
             } else {
-                let mut b = ControlBinding { control_id: ctrl_id.into(), custom_label: None, primary_action: ActionKind::Disabled, hold_action: None };
+                let mut b = ControlBinding {
+                    control_id: ctrl_id.into(),
+                    custom_label: None,
+                    custom_icon: None,
+                    primary_action: ActionKind::Disabled,
+                    hold_action: None,
+                };
                 mutator(&mut b, &mut folders);
                 list.push(b);
             }
         }
         if let Some(list) = bindings {
-            if let Some(fid) = folder_id.as_deref() {
-                if let Some(f) = folders.get_mut(fid) { f.bindings = list; }
+            if let Some(ref frame) = top_frame {
+                if let Some(f) = folders.get_mut(&frame.folder_id) {
+                    if let Some(page) = f.pages.get_mut(frame.page_index) {
+                        page.bindings = list;
+                    }
+                }
             } else {
                 profile.bindings = list;
             }
@@ -324,20 +399,6 @@ impl MacroPadState {
         SyncMask::NONE
     }
 
-    fn sync_active_engine_folder(&mut self, dev_id: &str, prof_id: &str) {
-        let is_active = self.config.device_config(dev_id).is_some_and(|c| c.active_profile_id == prof_id);
-        if !is_active { return; }
-        let desired = self.editor_folder_stacks.get(&(dev_id.to_string(), prof_id.to_string())).cloned().unwrap_or_default();
-        for (key, drv) in &self.drivers {
-            if drv.blueprint().id == dev_id {
-                let eng = self.engines.entry(key.clone()).or_default();
-                eng.reset_folders();
-                for fid in &desired {
-                    eng.enter_folder(fid);
-                }
-            }
-        }
-    }
 }
 
 fn split_prefix_field(op: &str) -> Option<(&str, &str)> {

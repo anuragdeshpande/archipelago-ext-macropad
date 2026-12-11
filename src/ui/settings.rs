@@ -1,10 +1,10 @@
-use crate::engine::active_profile;
+use crate::engine::{active_profile, FolderFrame};
 use crate::learning::{CoverageAuditReport, LearningPhase};
 use crate::model::{
     ControlKind, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
     DockWidgetKeyTileSnapshot, MacroPadConfig,
 };
-use crate::ui::builders::{btn_group, btn_item, disclosure, section, stack, text_input, toggle};
+use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
     build_calibration_key_map_node, build_device_appearance_node, build_profile_key_map_node,
@@ -49,13 +49,16 @@ pub struct SettingsRenderState<'a> {
     pub diagnostics_logs: &'a [String],
     pub exported_json_preview: Option<&'a str>,
     pub running_apps: &'a [(String, String)],
-    pub folder_stacks: &'a HashMap<(String, String), Vec<String>>,
+    pub folder_stacks: &'a HashMap<(String, String), Vec<FolderFrame>>,
+    pub folder_notices: &'a HashMap<String, String>,
+    pub virtual_draft_name: &'a str,
+    pub virtual_draft_preset: &'a str,
     pub dock_catalog: &'a [DockWidgetKeyDescriptor],
     pub dock_previews: &'a HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 }
 
 impl SettingsRenderState<'_> {
-    pub fn folder_stack_for(&self, device_id: &str, profile_id: &str) -> Vec<String> {
+    pub fn folder_stack_for(&self, device_id: &str, profile_id: &str) -> Vec<FolderFrame> {
         self.folder_stacks
             .get(&(device_id.to_string(), profile_id.to_string()))
             .cloned()
@@ -78,8 +81,10 @@ pub fn build_settings_pane(state: &SettingsRenderState<'_>) -> SDUINode {
         id: "macropad_header".into(),
         title: "Enable".into(),
         subtitle: if state.config.enabled {
-            if state.attached_count == 0 {
-                "Active — waiting for a connected macropad".into()
+            if state.attached_count == 0 && state.entries.is_empty() {
+                "Active — waiting for a connected macropad or virtual pad".into()
+            } else if state.attached_count == 0 {
+                format!("Active — {} virtual pad(s) configured", state.entries.len())
             } else {
                 format!("Active — {} connected device(s)", state.attached_count)
             }
@@ -152,9 +157,51 @@ fn build_disconnected_sections(state: &SettingsRenderState<'_>) -> Vec<SDUINode>
     );
 
     vec![
-        section("devices_empty_section", "Connected Devices", None, device_children),
+        section("devices_empty_section", "Connected Devices & Virtual Pads", None, device_children),
+        section("virtual_pads_empty_section", "Virtual Macropads", Some("Create unlimited software-only pads that open on screen from the Radial Ring or a global hotkey."), vec![
+            build_add_virtual_pad_disclosure(state),
+        ]),
         section("offline_tools_section", "Advanced", None, vec![advanced]),
     ]
+}
+
+fn build_add_virtual_pad_disclosure(state: &SettingsRenderState<'_>) -> SDUINode {
+    let preset_opts = vec![
+        opt("3x3", "3 × 3 (9 Keys)", None, Some("square.grid.3x3"), false),
+        opt("4x3", "4 × 3 (12 Keys)", None, Some("square.grid.3x3.fill"), false),
+        opt("5x3", "5 × 3 (15 Keys)", None, Some("rectangle.grid.3x2.fill"), false),
+        opt("5x4", "5 × 4 (20 Keys)", None, Some("rectangle.grid.3x2.fill"), false),
+    ];
+    disclosure(
+        "add_virtual_pad_disclosure",
+        "Add Virtual Pad",
+        Some("Create a software-only pad with full App Profiles, Folders, and Icons.".into()),
+        "plus.rectangle.on.rectangle",
+        vec![
+            text_input(
+                "virtual_pad_name_input",
+                "Virtual Pad Name",
+                state.virtual_draft_name,
+                Some("e.g. Studio Deck"),
+                false,
+                "draft_virtual_pad_name",
+                true,
+            ),
+            picker(
+                "virtual_pad_preset_picker",
+                "Key Grid Layout",
+                None,
+                Some("square.grid.3x3"),
+                state.virtual_draft_preset,
+                preset_opts,
+                "draft_virtual_pad_preset",
+                None,
+            ),
+            btn_group("virtual_pad_add_btns", vec![
+                btn_item("add_virtual_pad_btn", "Create Virtual Pad", Some("plus.circle.fill"), "add_virtual_pad", ButtonStyle::Prominent),
+            ]),
+        ],
+    )
 }
 
 fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
@@ -187,24 +234,38 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                 "Paused"
             };
 
+            let display_name = cfg
+                .custom_name
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or(&dev.name);
+
             SDUINode::NavigationLink(NavigationLinkNode {
                 id: format!("device_subpanel:{}", dev.id),
-                title: dev.name.clone(),
+                title: display_name.to_string(),
                 subtitle: Some(subtitle),
                 icon: Some(icon.into()),
                 tint_color: cfg.enabled.then(|| "#0DFDCA".into()),
                 badge_text: Some(badge.into()),
-                destination_title: dev.name.clone(),
+                destination_title: display_name.to_string(),
                 destination_nodes: build_device_subpanel_nodes(state, entry),
             })
         })
         .collect();
 
+    children.push(build_add_virtual_pad_disclosure(state));
+
     if state.attached_count == 0 {
-        children.push(btn_group("offline_preview_actions", vec![
+        let mut btns = vec![
             btn_item("offline_scan_btn", "Scan for Devices", Some("dot.radiowaves.left.and.right"), "scan_devices", ButtonStyle::Prominent),
-            btn_item("exit_offline_btn", "Exit Offline Preview", None, "toggle_offline_preview", ButtonStyle::Default),
-        ]));
+        ];
+        if state.offline_preview {
+            btns.push(btn_item("exit_offline_btn", "Exit Offline Preview", None, "toggle_offline_preview", ButtonStyle::Default));
+        } else {
+            btns.push(btn_item("enter_offline_btn", "Preview Physical Devices Offline", Some("slider.horizontal.3"), "toggle_offline_preview", ButtonStyle::Default));
+        }
+        children.push(btn_group("offline_preview_actions", btns));
     } else {
         children.push(btn_group("connected_device_actions", vec![
             btn_item("rescan_devices_btn", "Rescan Devices", Some("arrow.clockwise"), "scan_devices", ButtonStyle::Default),
@@ -217,10 +278,12 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
         ));
     }
 
-    let (title, subtitle) = if state.attached_count == 0 {
-        ("Offline Blueprint Preview", Some("No physical hardware connected — select any blueprint to configure profiles offline."))
+    let (title, subtitle) = if state.attached_count == 0 && !state.offline_preview {
+        ("Virtual Pads", Some("Configure software-only pads or scan to pair physical hardware."))
+    } else if state.attached_count == 0 {
+        ("Devices & Offline Blueprints", Some("Manage virtual pads or configure physical blueprints offline."))
     } else {
-        ("Connected Devices", Some("All connected devices run simultaneously. Select a device to configure application profiles and controls."))
+        ("Connected Devices & Virtual Pads", Some("All physical and virtual pads run simultaneously. Select a pad to configure profiles and folders."))
     };
 
     section("connected_devices_section", title, subtitle, children)

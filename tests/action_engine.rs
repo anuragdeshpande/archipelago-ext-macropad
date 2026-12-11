@@ -1,8 +1,8 @@
 use archipelago_macropad::devices::{ack05_blueprint, streamdeck_mk2_blueprint};
-use archipelago_macropad::engine::{ActionEngine, EngineOutcome};
+use archipelago_macropad::engine::{ActionEngine, EngineOutcome, FolderFrame};
 use archipelago_macropad::model::{
-    preset_profile_for_device, ActionKind, ControlBinding, DeviceConfig, MacroPadConfig,
-    MediaCommand, NormalizedInputEvent,
+    preset_profile_for_device, ActionKind, ControlBinding, DeviceConfig, FolderPage, MacroPadConfig,
+    MediaCommand, NormalizedInputEvent, PadNamePlacement,
 };
 use archipelago_macropad::storage::ConfigStore;
 
@@ -28,6 +28,7 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
         ControlBinding {
             control_id: "k1".into(),
             custom_label: Some("Undo".into()),
+            custom_icon: None,
             primary_action: ActionKind::Shortcut {
                 key: "z".into(),
                 modifiers: vec!["command".into()],
@@ -37,6 +38,7 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
         ControlBinding {
             control_id: "k6".into(),
             custom_label: Some("Play/Mute".into()),
+            custom_icon: None,
             primary_action: ActionKind::MediaControl { command: MediaCommand::PlayPause },
             hold_action: Some(ActionKind::MediaControl { command: MediaCommand::Mute }),
         },
@@ -119,6 +121,7 @@ fn dial_cycling_and_per_app_profile_switching_with_rotation() {
         ControlBinding {
             control_id: "k11".into(),
             custom_label: Some("Dial Mode".into()),
+            custom_icon: None,
             primary_action: ActionKind::SwitchDialMode { target_mode_id: None },
             hold_action: None,
         },
@@ -248,40 +251,46 @@ fn unlimited_nested_folders_and_app_name_profile_matching() {
         root_profile.bindings.push(ControlBinding {
             control_id: "k2".into(),
             custom_label: Some("Level 1".into()),
+            custom_icon: None,
             primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Level 1".into() },
             hold_action: None,
         });
-        root_profile.folders.insert("f1".into(), FolderDefinition {
-            id: "f1".into(),
-            name: "Level 1".into(),
-            bindings: vec![
-                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), primary_action: ActionKind::FolderBack, hold_action: None },
-                ControlBinding { control_id: "k3".into(), custom_label: Some("Level 2".into()), primary_action: ActionKind::OpenFolder { folder_id: "f2".into(), name: "Level 2".into() }, hold_action: None },
+        root_profile.folders.insert("f1".into(), FolderDefinition::with_single_page(
+            "f1",
+            "Level 1",
+            vec![
+                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+                ControlBinding { control_id: "k3".into(), custom_label: Some("Level 2".into()), custom_icon: None, primary_action: ActionKind::OpenFolder { folder_id: "f2".into(), name: "Level 2".into() }, hold_action: None },
             ],
-        });
-        root_profile.folders.insert("f2".into(), FolderDefinition {
-            id: "f2".into(),
-            name: "Level 2".into(),
-            bindings: vec![
-                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), primary_action: ActionKind::FolderBack, hold_action: None },
-                ControlBinding { control_id: "k4".into(), custom_label: Some("Deep Mute".into()), primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None },
+        ));
+        root_profile.folders.insert("f2".into(), FolderDefinition::with_single_page(
+            "f2",
+            "Level 2",
+            vec![
+                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+                ControlBinding { control_id: "k4".into(), custom_label: Some("Deep Mute".into()), custom_icon: None, primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None },
             ],
-        });
+        ));
     }
 
     let mut engine = ActionEngine::new();
     let o1 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k2".into() }, 10, true, 350, &mut dev_cfg);
-    assert_eq!(o1, vec![EngineOutcome::FolderChanged { path: vec!["f1".into()] }]);
+    assert_eq!(o1, vec![EngineOutcome::FolderChanged { path: vec![FolderFrame { folder_id: "f1".into(), page_index: 0 }] }]);
 
     let o2 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k3".into() }, 20, true, 350, &mut dev_cfg);
-    assert_eq!(o2, vec![EngineOutcome::FolderChanged { path: vec!["f1".into(), "f2".into()] }]);
+    assert_eq!(o2, vec![EngineOutcome::FolderChanged {
+        path: vec![
+            FolderFrame { folder_id: "f1".into(), page_index: 0 },
+            FolderFrame { folder_id: "f2".into(), page_index: 0 },
+        ],
+    }]);
     assert_eq!(active_bindings(&dev_cfg, engine.folder_stack()).unwrap().len(), 2);
 
     let deep_fire = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k4".into() }, 30, true, 350, &mut dev_cfg);
     assert_eq!(deep_fire, vec![EngineOutcome::DispatchAction(ActionKind::MediaControl { command: MediaCommand::Mute })]);
 
     let pop1 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k1".into() }, 40, true, 350, &mut dev_cfg);
-    assert_eq!(pop1, vec![EngineOutcome::FolderChanged { path: vec!["f1".into()] }]);
+    assert_eq!(pop1, vec![EngineOutcome::FolderChanged { path: vec![FolderFrame { folder_id: "f1".into(), page_index: 0 }] }]);
     let pop2 = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k1".into() }, 50, true, 350, &mut dev_cfg);
     assert_eq!(pop2, vec![EngineOutcome::FolderChanged { path: vec![] }]);
     assert!(engine.folder_stack().is_empty());
@@ -301,6 +310,7 @@ fn toggle_overlay_and_ring_actions_work_via_button_and_touch_tap() {
     dev_cfg.profiles[0].bindings.push(ControlBinding {
         control_id: "dial_press".into(),
         custom_label: Some("Overlay".into()),
+        custom_icon: None,
         primary_action: ActionKind::ToggleKeyMapOverlay,
         hold_action: Some(ActionKind::ToggleRadialRing),
     });
@@ -355,6 +365,7 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
         dev_cfg.profiles[0].bindings.push(ControlBinding {
             control_id: "k2".into(),
             custom_label: Some("CPU".into()),
+            custom_icon: None,
             primary_action: action,
             hold_action: None,
         });
@@ -386,6 +397,7 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
 
     let overlay = archipelago_macropad::ui::build_overlay_spec_json(
         &bp,
+        state.config.device_config(&bp.id).unwrap(),
         &state.config.device_config(&bp.id).unwrap().profiles[0],
         &[],
         &[],
@@ -401,5 +413,166 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
     assert_eq!(k2["preview_rgb_b64"].as_str(), Some(rgb_sample.as_str()));
     assert_eq!(k2["preview_size_px"].as_u64(), Some(72));
     assert!(k1.get("preview_rgb_b64").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn paginated_folders_preserve_parent_page_and_migrate_legacy_bindings() {
+    use archipelago_macropad::model::FolderDefinition;
+    use serde_json::json;
+
+    // 1. Legacy FolderDefinition JSON (`bindings` field) migrates cleanly into `pages[0].bindings`
+    let legacy_json = json!({
+        "id": "legacy_f",
+        "name": "Legacy",
+        "bindings": [{
+            "control_id": "k1",
+            "custom_label": "Back",
+            "primary_action": { "kind": "folder_back" },
+            "hold_action": null
+        }]
+    });
+    let migrated: FolderDefinition = serde_json::from_value(legacy_json).expect("legacy migrate");
+    assert_eq!(migrated.pages.len(), 1);
+    assert_eq!(migrated.page_bindings(0).len(), 1);
+
+    // 2. Multi-page folder + nested sub-folder remembers parent `(folder_id, page_index)`
+    let bp = streamdeck_mk2_blueprint();
+    let mut dev_cfg = DeviceConfig::clean_for_device(&bp);
+    dev_cfg.profiles[0].bindings.push(ControlBinding {
+        control_id: "k1".into(),
+        custom_label: Some("Media".into()),
+        custom_icon: None,
+        primary_action: ActionKind::OpenFolder { folder_id: "media".into(), name: "Media".into() },
+        hold_action: None,
+    });
+    dev_cfg.profiles[0].folders.insert("media".into(), FolderDefinition {
+        id: "media".into(),
+        name: "Media".into(),
+        pages: vec![
+            FolderPage {
+                bindings: vec![
+                    ControlBinding { control_id: "k14".into(), custom_label: Some("Next".into()), custom_icon: None, primary_action: ActionKind::FolderPageNext, hold_action: None },
+                    ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+                ],
+            },
+            FolderPage {
+                bindings: vec![
+                    ControlBinding { control_id: "k13".into(), custom_label: Some("Prev".into()), custom_icon: None, primary_action: ActionKind::FolderPagePrev, hold_action: None },
+                    ControlBinding { control_id: "k2".into(), custom_label: Some("Audio".into()), custom_icon: None, primary_action: ActionKind::OpenFolder { folder_id: "audio".into(), name: "Audio".into() }, hold_action: None },
+                    ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+                ],
+            },
+        ],
+    });
+    dev_cfg.profiles[0].folders.insert("audio".into(), FolderDefinition::with_single_page(
+        "audio",
+        "Audio",
+        vec![
+            ControlBinding { control_id: "k1".into(), custom_label: Some("Mute".into()), custom_icon: None, primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None },
+            ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+        ],
+    ));
+
+    let mut engine = ActionEngine::new();
+    engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k1".into() }, 1, true, 350, &mut dev_cfg);
+    assert_eq!(engine.folder_stack(), &[FolderFrame { folder_id: "media".into(), page_index: 0 }]);
+
+    // Clamping on Page 1 Prev -> no change
+    let prev_noop = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k13".into() }, 2, true, 350, &mut dev_cfg);
+    assert!(prev_noop.is_empty());
+
+    // Advance to Page 2
+    let next = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k14".into() }, 3, true, 350, &mut dev_cfg);
+    assert_eq!(next, vec![EngineOutcome::FolderChanged { path: vec![FolderFrame { folder_id: "media".into(), page_index: 1 }] }]);
+
+    // Enter nested sub-folder "audio" from Page 2
+    let sub = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k2".into() }, 4, true, 350, &mut dev_cfg);
+    assert_eq!(sub, vec![EngineOutcome::FolderChanged {
+        path: vec![
+            FolderFrame { folder_id: "media".into(), page_index: 1 },
+            FolderFrame { folder_id: "audio".into(), page_index: 0 },
+        ],
+    }]);
+
+    // FolderBack pops "audio" and returns to Media AT PAGE 2 (`page_index: 1`)
+    let back = engine.handle_event(&NormalizedInputEvent::ButtonDown { control_id: "k15".into() }, 5, true, 350, &mut dev_cfg);
+    assert_eq!(back, vec![EngineOutcome::FolderChanged { path: vec![FolderFrame { folder_id: "media".into(), page_index: 1 }] }]);
+}
+
+#[test]
+fn enforced_back_key_virtual_pads_edge_titles_and_custom_icons() {
+    use archipelago_macropad::extension::MacroPadState;
+    use archipelago_macropad::ui::build_overlay_spec_json;
+    use serde_json::json;
+
+    let dir = std::env::temp_dir().join(format!("macropad-vpad-folder-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut state = MacroPadState::new(ConfigStore::with_dir(&dir));
+
+    // Create two unlimited virtual pads with zero physical devices attached
+    state.add_virtual_pad("Studio Deck", "4x3");
+    state.add_virtual_pad("Obs Switcher", "5x3");
+    assert_eq!(state.config.virtual_pads.len(), 2);
+    assert_eq!(state.device_definition_by_id("virtual-1").unwrap().controls.len(), 12);
+    assert_eq!(state.device_definition_by_id("virtual-2").unwrap().controls.len(), 15);
+    assert_eq!(state.ring_targets_snapshot().iter().filter(|r| r.id.starts_with("overlay_toggle:virtual-")).count(), 2);
+
+    // Duplicate & delete check
+    state.duplicate_virtual_pad("virtual-1");
+    assert_eq!(state.config.virtual_pads.len(), 3);
+    assert!(state.device_definition_by_id("virtual-3").is_some());
+
+    // Bind new folder on virtual-1 k1 -> mandatory FolderBack auto-placed on last key (k12)
+    let vdev = state.device_definition_by_id("virtual-1").unwrap();
+    let _ = state.handle_profile_value("virtual-1", "global", "ctrl:k1:primary_kind", &json!("open_folder"));
+    let _ = state.handle_profile_button("virtual-1", "global", "enter_folder:folder_1");
+
+    // Attempt to remove/clear mandatory last FolderBack key k12 -> rejected with notice!
+    let _ = state.handle_profile_button("virtual-1", "global", "ctrl:k12:clear_primary");
+    assert!(state.folder_notices.contains_key("virtual-1:global"));
+    let f1 = &state.config.device_config("virtual-1").unwrap().profiles[0].folders["folder_1"];
+    assert_eq!(f1.page_back_count(0), 1);
+
+    // Assign second FolderBack on k11, now clearing k12 succeeds
+    let _ = state.handle_profile_value("virtual-1", "global", "ctrl:k11:primary_kind", &json!("folder_back"));
+    let _ = state.handle_profile_button("virtual-1", "global", "ctrl:k12:clear_primary");
+    assert_eq!(state.config.device_config("virtual-1").unwrap().profiles[0].folders["folder_1"].page_back_count(0), 1);
+
+    // Custom name placement & custom icon & global toggle hotkey
+    state.handle_device_toggle_hotkey("virtual-1", &json!({
+        "key_code": 36,
+        "modifiers_raw_value": 1572864,
+        "display_string": "⌘⌥Return",
+        "is_enabled": true
+    }));
+    assert_eq!(state.collect_host_shortcuts().len(), 1);
+    {
+        let cfg = state.config.devices.get_mut("virtual-1").unwrap();
+        cfg.custom_name = Some("Studio Deck Live".into());
+        cfg.name_placement = PadNamePlacement::LeftCenter;
+    }
+    let _ = state.handle_profile_button("virtual-1", "global", "folder_root");
+    let _ = state.handle_profile_value("virtual-1", "global", "ctrl:k2:icon", &json!("iconpack://bootstrap/play-fill"));
+
+    // Verify overlay spec reflects edge placement + custom_name + custom_icon + 4x3 physical geometry
+    let dcfg = state.config.device_config("virtual-1").unwrap();
+    let overlay = build_overlay_spec_json(
+        &vdev,
+        dcfg,
+        &dcfg.profiles[0],
+        &[],
+        &[],
+        None,
+        None,
+        350,
+        &state.dock_widget_catalog,
+        &state.dock_widget_previews,
+    );
+    assert_eq!(overlay["title"], "Studio Deck Live");
+    assert_eq!(overlay["title_placement"], "left_center");
+    let k2 = overlay["key_map"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k2").unwrap();
+    assert_eq!(k2["icon_name"], "iconpack://bootstrap/play-fill");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

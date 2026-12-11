@@ -1,3 +1,4 @@
+use crate::devices::is_virtual_device_id;
 use crate::model::DeviceConfig;
 use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, text_input, toggle};
 use crate::ui::onboarding::build_calibration_nodes;
@@ -5,7 +6,7 @@ use crate::ui::profile_layout::build_profile_subpanel_nodes;
 use crate::ui::{DeviceRenderEntry, SettingsRenderState};
 use archipelago_sdk::sdui::{
     ButtonNode, ButtonStyle, CalloutNode, LabeledSliderNode, LogViewerNode, NavigationLinkNode,
-    SDUINode, TextNode, Tone,
+    SDUINode, ShortcutRecorderNode, ShortcutValue, TextNode, Tone,
 };
 
 fn scoped(device_id: &str, suffix: &str) -> String {
@@ -29,6 +30,13 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
     let dev = entry.definition;
     let cfg: &DeviceConfig = entry.device_config;
     let dev_id = &dev.id;
+    let is_virtual = is_virtual_device_id(dev_id);
+    let display_name = cfg
+        .custom_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&dev.name);
 
     let status_subtitle = match entry.battery_percent {
         Some(p) if entry.is_charging => format!("{} · {}% charging", entry.transport_label, p),
@@ -38,15 +46,63 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
 
     let mut header_children = vec![toggle(
         &scoped(dev_id, "device_enabled_toggle"),
-        "Enable This Device",
-        Some("Process hardware inputs and update LCD keys independently of other controllers."),
+        "Enable This Pad",
+        Some("Activate inputs, Radial Ring entry, and on-screen overlay for this pad."),
         Some("power"),
         cfg.enabled,
         &scoped(dev_id, "toggle_enabled"),
         None,
     )];
 
-    if cfg.enabled && dev.controls.iter().any(|c| c.has_display_lcd) {
+    if cfg.enabled {
+        header_children.push(btn_group(&scoped(dev_id, "overlay_open_btns"), vec![
+            btn_item(&scoped(dev_id, "toggle_overlay_btn"), "Toggle On-Screen Overlay", Some("rectangle.on.rectangle"), &format!("overlay_toggle:{dev_id}"), ButtonStyle::Prominent),
+        ]));
+        header_children.push(text_input(
+            &scoped(dev_id, "custom_name_input"),
+            "Overlay Pad Name",
+            cfg.custom_name.as_deref().unwrap_or(""),
+            Some(&dev.name),
+            false,
+            &scoped(dev_id, "custom_name"),
+            true,
+        ));
+        let placement_opts = vec![
+            opt("hidden", "Hidden", None, Some("eye.slash"), false),
+            opt("top_center", "Top Center", None, Some("rectangle.topthird.inset.filled"), false),
+            opt("bottom_center", "Bottom Center", None, Some("rectangle.bottomthird.inset.filled"), false),
+            opt("left_center", "Left Center (Vertical)", None, Some("rectangle.leadinghalf.inset.filled"), false),
+            opt("right_center", "Right Center (Vertical)", None, Some("rectangle.trailinghalf.inset.filled"), false),
+        ];
+        header_children.push(picker(
+            &scoped(dev_id, "name_placement_picker"),
+            "Overlay Name Placement",
+            Some("Always visible along the selected edge of the on-screen overlay bezel."),
+            Some("textformat"),
+            cfg.name_placement.as_str(),
+            placement_opts,
+            &scoped(dev_id, "name_placement"),
+            None,
+        ));
+        let hotkey_val = cfg.toggle_hotkey.as_ref().map(|hk| ShortcutValue {
+            key_code: hk.key_code,
+            modifiers_raw_value: hk.modifiers_raw_value,
+            display_string: hk.display_string.clone(),
+            is_enabled: true,
+        });
+        header_children.push(SDUINode::ShortcutRecorder(ShortcutRecorderNode {
+            id: scoped(dev_id, "toggle_hotkey_recorder"),
+            label: "Toggle Overlay Hotkey".into(),
+            subtitle: Some("Optional global keyboard shortcut to show or hide this pad overlay.".into()),
+            shortcut: hotkey_val,
+            action_id: scoped(dev_id, "toggle_hotkey"),
+            allow_double_tap: false,
+            allow_clear: true,
+            info_text: None,
+        }));
+    }
+
+    if cfg.enabled && !is_virtual && dev.controls.iter().any(|c| c.has_display_lcd) {
         header_children.push(SDUINode::LabeledSlider(LabeledSliderNode {
             id: scoped(dev_id, "display_brightness_slider"),
             label: "LCD Key Brightness".into(),
@@ -70,7 +126,7 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
         )));
     }
 
-    let mut nodes = vec![section(&scoped(dev_id, "device_header_section"), &dev.name, Some(&status_subtitle), header_children)];
+    let mut nodes = vec![section(&scoped(dev_id, "device_header_section"), display_name, Some(&status_subtitle), header_children)];
 
     if !entry.has_blueprint {
         nodes.push(section(&scoped(dev_id, "unmapped_section"), "Unmapped Hardware", None, vec![
@@ -97,13 +153,19 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
         .map(|profile| {
             let is_active = cfg.active_profile_id == profile.id;
             let bound_count: usize = profile.bindings.len()
-                + profile.folders.values().map(|f| f.bindings.len()).sum::<usize>();
+                + profile
+                    .folders
+                    .values()
+                    .flat_map(|f| f.pages.iter())
+                    .map(|p| p.bindings.len())
+                    .sum::<usize>();
             let app_sub = profile
                 .app_identifier
                 .as_deref()
                 .map(|id| format!("{id} · {bound_count} binding(s)"))
                 .unwrap_or_else(|| format!("Default fallback · {bound_count} binding(s)"));
             let folder_stack = state.folder_stack_for(dev_id, &profile.id);
+            let folder_notice = state.folder_notices.get(&format!("{dev_id}:{}", profile.id)).map(String::as_str);
 
             SDUINode::NavigationLink(NavigationLinkNode {
                 id: format!("profile_subpanel:{dev_id}:{}", profile.id),
@@ -112,8 +174,8 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
                 icon: Some(if profile.app_identifier.is_some() { "app.badge" } else { "globe" }.into()),
                 tint_color: is_active.then(|| "#0DFDCA".into()),
                 badge_text: is_active.then(|| "Active".into()),
-                destination_title: format!("{} · {}", dev.name, profile.name),
-                destination_nodes: build_profile_subpanel_nodes(dev, profile, &folder_stack, is_active),
+                destination_title: format!("{display_name} · {}", profile.name),
+                destination_nodes: build_profile_subpanel_nodes(dev, profile, &folder_stack, folder_notice, is_active),
             })
         })
         .collect();
@@ -127,9 +189,9 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
         profile_children,
     ));
 
-    // Calibration pushed onto SDUISubpageNavigator so native toolbar Back always returns here.
-    nodes.push(section(&scoped(dev_id, "device_tools_section"), "Calibration & Maintenance", None, vec![
-        SDUINode::NavigationLink(NavigationLinkNode {
+    let mut maintenance_children = Vec::new();
+    if !is_virtual {
+        maintenance_children.push(SDUINode::NavigationLink(NavigationLinkNode {
             id: format!("device_calibration:{dev_id}"),
             title: "Calibrate Controls".into(),
             subtitle: Some("Record idle baseline & verify every key and wheel tick.".into()),
@@ -138,17 +200,25 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
             badge_text: None,
             destination_title: format!("Calibrate · {}", dev.name),
             destination_nodes: build_calibration_nodes(state, Some(dev)),
-        }),
-        disclosure(
-            &scoped(dev_id, "device_tools_disclosure"),
-            "Reset & Clear Bindings",
-            Some(format!("{} profile(s) configured", cfg.profiles.len())),
-            "wrench.and.screwdriver",
-            vec![btn_group(&scoped(dev_id, "calibrate_btns"), vec![
-                btn_item(&scoped(dev_id, "reset_device_btn"), "Reset Device Bindings", Some("trash"), &scoped(dev_id, "reset_device"), ButtonStyle::Destructive),
-            ])],
-        ),
-    ]));
+        }));
+    } else {
+        maintenance_children.push(btn_group(&scoped(dev_id, "virtual_pad_manage_btns"), vec![
+            btn_item(&scoped(dev_id, "dup_virtual_pad_btn"), "Duplicate Virtual Pad", Some("doc.on.doc"), &scoped(dev_id, "duplicate_virtual_pad"), ButtonStyle::Default),
+            btn_item(&scoped(dev_id, "del_virtual_pad_btn"), "Delete Virtual Pad", Some("trash"), &scoped(dev_id, "delete_virtual_pad"), ButtonStyle::Destructive),
+        ]));
+    }
+    maintenance_children.push(disclosure(
+        &scoped(dev_id, "device_tools_disclosure"),
+        "Reset & Clear Bindings",
+        Some(format!("{} profile(s) configured", cfg.profiles.len())),
+        "wrench.and.screwdriver",
+        vec![btn_group(&scoped(dev_id, "calibrate_btns"), vec![
+            btn_item(&scoped(dev_id, "reset_device_btn"), "Reset Device Bindings", Some("trash"), &scoped(dev_id, "reset_device"), ButtonStyle::Destructive),
+        ])],
+    ));
+
+    let maint_title = if is_virtual { "Virtual Pad Actions" } else { "Calibration & Maintenance" };
+    nodes.push(section(&scoped(dev_id, "device_tools_section"), maint_title, None, maintenance_children));
 
     nodes
 }

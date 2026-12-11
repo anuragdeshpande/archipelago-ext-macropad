@@ -8,6 +8,7 @@ use archipelago_sdk::sdui::{
     ButtonGroupNode, ButtonNode, ButtonStyle, LayoutAlignment, SDUINode, ShortcutRecorderNode,
     StepperNode,
 };
+use serde_json::{json, Value};
 
 fn pscope(device_id: &str, profile_id: &str, ctrl_id: &str, suffix: &str) -> String {
     format!("dev:{device_id}:prof:{profile_id}:ctrl:{ctrl_id}:{suffix}")
@@ -24,6 +25,8 @@ fn action_kind_id(action: &ActionKind) -> &'static str {
         ActionKind::OpenUrl { .. } => "open_url",
         ActionKind::OpenFolder { .. } => "open_folder",
         ActionKind::FolderBack => "folder_back",
+        ActionKind::FolderPagePrev => "folder_page_prev",
+        ActionKind::FolderPageNext => "folder_page_next",
         ActionKind::ToggleKeyMapOverlay => "toggle_overlay",
         ActionKind::ToggleRadialRing => "toggle_ring",
         ActionKind::Macro { .. } => "macro",
@@ -61,6 +64,8 @@ fn build_action_config_nodes(
     if include_folder_actions {
         kind_list.push(("open_folder", "Open Folder"));
         kind_list.push(("folder_back", "Back / Up Folder"));
+        kind_list.push(("folder_page_prev", "Previous Folder Page"));
+        kind_list.push(("folder_page_next", "Next Folder Page"));
     }
     let opts = kind_list.into_iter().map(|(id, title)| opt(id, title, None, None, false)).collect();
     let mut nodes = vec![picker(
@@ -302,31 +307,71 @@ pub fn build_control_popover_tabs(
             id: "dial".into(),
             title: "Dial Mode".into(),
             icon: Some("dial.high".into()),
-            nodes: dial_nodes,
+            nodes: dial_nodes.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect(),
         }];
     }
 
     let custom_label = binding.and_then(|b| b.custom_label.as_deref()).unwrap_or("");
+    let custom_icon = binding.and_then(|b| b.custom_icon.as_deref());
     let primary = binding.map(|b| &b.primary_action).unwrap_or(&ActionKind::Disabled);
     let hold_action = binding.and_then(|b| b.hold_action.as_ref()).unwrap_or(&ActionKind::Disabled);
 
-    let mut single_nodes = vec![text_input(
-        &pscope(dev_id, prof_id, &ctrl.id, "label_input"),
-        "Key Label",
-        custom_label,
-        Some(&ctrl.label),
-        false,
-        &pscope(dev_id, prof_id, &ctrl.id, "label"),
-        true,
-    )];
-    single_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "primary", "Single Press Action", primary, allow_folders, has_rotary, dock_catalog));
+    let mut single_values: Vec<Value> = vec![
+        serde_json::to_value(text_input(
+            &pscope(dev_id, prof_id, &ctrl.id, "label_input"),
+            "Key Label",
+            custom_label,
+            Some(&ctrl.label),
+            false,
+            &pscope(dev_id, prof_id, &ctrl.id, "label"),
+            true,
+        )).unwrap_or(Value::Null),
+        json!({
+            "type": "icon_picker",
+            "id": pscope(dev_id, prof_id, &ctrl.id, "icon_picker"),
+            "label": "Key Icon",
+            "subtitle": "Search Nucleo, Bootstrap, Material, Font Awesome, or custom SVG/PNG.",
+            "selected_icon": custom_icon,
+            "placeholder": "Choose Icon…",
+            "action_id": pscope(dev_id, prof_id, &ctrl.id, "icon"),
+            "is_disabled": false
+        }),
+    ];
+    if let ActionKind::OpenFolder { folder_id, name } = primary {
+        single_values.push(serde_json::to_value(text_input(
+            &pscope(dev_id, prof_id, &ctrl.id, "folder_name_input"),
+            "Folder Name",
+            name,
+            Some("Folder Name"),
+            false,
+            &pscope(dev_id, prof_id, &ctrl.id, "folder_name"),
+            true,
+        )).unwrap_or(Value::Null));
+        single_values.push(serde_json::to_value(SDUINode::ButtonGroup(ButtonGroupNode {
+            id: pscope(dev_id, prof_id, &ctrl.id, "enter_folder_btn_group"),
+            buttons: vec![btn_item(
+                &pscope(dev_id, prof_id, &ctrl.id, "enter_folder_btn"),
+                "Open & Edit Folder Keys",
+                Some("folder.badge.gearshape"),
+                &format!("dev:{dev_id}:prof:{prof_id}:enter_folder:{folder_id}"),
+                ButtonStyle::Prominent,
+            )],
+            spacing: 8.0,
+            alignment: LayoutAlignment::Leading,
+        })).unwrap_or(Value::Null));
+    }
+    for n in build_action_config_nodes(dev_id, prof_id, &ctrl.id, "primary", "Single Press Action", primary, allow_folders, has_rotary, dock_catalog) {
+        if let Ok(v) = serde_json::to_value(n) { single_values.push(v); }
+    }
     if !matches!(primary, ActionKind::Disabled) {
-        single_nodes.push(SDUINode::ButtonGroup(ButtonGroupNode {
+        if let Ok(v) = serde_json::to_value(SDUINode::ButtonGroup(ButtonGroupNode {
             id: pscope(dev_id, prof_id, &ctrl.id, "clear_btn_group"),
             buttons: vec![btn_item(&pscope(dev_id, prof_id, &ctrl.id, "clear_btn"), "Clear Primary Action", Some("xmark.circle"), &pscope(dev_id, prof_id, &ctrl.id, "clear_primary"), ButtonStyle::Destructive)],
             spacing: 8.0,
             alignment: LayoutAlignment::Leading,
-        }));
+        })) {
+            single_values.push(v);
+        }
     }
 
     let mut dual_nodes = build_action_config_nodes(dev_id, prof_id, &ctrl.id, "hold", "Hold Action", hold_action, false, has_rotary, dock_catalog);
@@ -343,9 +388,10 @@ pub fn build_control_popover_tabs(
         action_id: format!("dev:{dev_id}:hold_threshold_ms"),
         is_disabled: false,
     }));
+    let dual_values: Vec<Value> = dual_nodes.into_iter().filter_map(|n| serde_json::to_value(n).ok()).collect();
 
     vec![
-        InteractiveKeyMapPopoverTab { id: "single".into(), title: "Single Press".into(), icon: Some("hand.tap".into()), nodes: single_nodes },
-        InteractiveKeyMapPopoverTab { id: "dual".into(), title: "Dual Function".into(), icon: Some("timer".into()), nodes: dual_nodes },
+        InteractiveKeyMapPopoverTab { id: "single".into(), title: "Single Press".into(), icon: Some("hand.tap".into()), nodes: single_values },
+        InteractiveKeyMapPopoverTab { id: "dual".into(), title: "Dual Function".into(), icon: Some("timer".into()), nodes: dual_values },
     ]
 }

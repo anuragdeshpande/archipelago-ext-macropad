@@ -1,3 +1,4 @@
+use crate::devices::virtual_pad_blueprint;
 use crate::engine::{active_profile, ActionEngine, EngineOutcome};
 use crate::extension::{MacroPadState, SyncMask};
 use crate::model::{DeviceConfig, DeviceDefinition, NormalizedInputEvent};
@@ -21,13 +22,16 @@ impl MacroPadState {
 
     fn build_ring_targets(&self, include_when_disconnected: bool) -> Vec<RingTarget> {
         let attached = self.transports.attached_devices();
-        let defs: Vec<DeviceDefinition> = if !attached.is_empty() {
+        let mut defs: Vec<DeviceDefinition> = if !attached.is_empty() {
             attached.iter().map(|d| self.definition_for_attached(d)).collect()
         } else if include_when_disconnected {
             self.registry.all_cloned()
         } else {
             Vec::new()
         };
+        for vpad in &self.config.virtual_pads {
+            defs.push(virtual_pad_blueprint(vpad));
+        }
         let mut seen = HashSet::new();
         defs.into_iter()
             .filter(|def| seen.insert(def.id.clone()))
@@ -38,7 +42,14 @@ impl MacroPadState {
                 } else {
                     "dial.medium.fill"
                 };
-                RingTarget::new(format!("overlay_toggle:{}", def.id), short_ring_title(&def.name))
+                let label = self
+                    .config
+                    .device_config(&def.id)
+                    .and_then(|c| c.custom_name.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&def.name);
+                RingTarget::new(format!("overlay_toggle:{}", def.id), short_ring_title(label))
                     .icon(icon)
             })
             .collect()
@@ -75,6 +86,7 @@ impl MacroPadState {
         let dial_degrees = live_driver.and_then(|(_, d)| d.dial_rotation_degrees());
         let spec = build_overlay_spec_json(
             &dev_def,
+            &dev_cfg,
             profile,
             &folder_stack,
             &active_ids,
@@ -169,8 +181,13 @@ impl MacroPadState {
                 (prof_id, out, engine.folder_stack().to_vec())
             } else {
                 let mut tmp = ActionEngine::new();
-                for f in saved_stack {
-                    tmp.enter_folder(f);
+                for frame in saved_stack {
+                    tmp.enter_folder(frame.folder_id.clone());
+                    let pages = crate::engine::active_profile(dev_cfg)
+                        .and_then(|p| p.folders.get(&frame.folder_id))
+                        .map(|f| f.page_count())
+                        .unwrap_or(1);
+                    tmp.set_folder_page(frame.page_index, pages);
                 }
                 let out = tmp.handle_event(&ev, 0, global_enabled, hold_ms, dev_cfg);
                 (prof_id, out, tmp.folder_stack().to_vec())

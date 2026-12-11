@@ -1,10 +1,9 @@
-use crate::engine::active_bindings_for_profile;
+use crate::engine::{active_bindings_for_profile, FolderFrame};
 use crate::model::{
     preview_cache_key, ActionKind, AppProfile, ControlBinding, ControlKind, ControlShape,
-    DeviceDefinition, DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot,
+    DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot,
 };
 use crate::ui::inspector::build_control_popover_tabs;
-use archipelago_sdk::sdui::SDUINode;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -15,7 +14,7 @@ pub struct InteractiveKeyMapPopoverTab {
     pub title: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
-    pub nodes: Vec<SDUINode>,
+    pub nodes: Vec<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -94,13 +93,30 @@ fn default_geometry(idx: usize, kind: ControlKind) -> crate::model::ControlGeome
     }
 }
 
-fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[String]) -> Option<String> {
+fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[FolderFrame]) -> Option<String> {
     if folder_stack.is_empty() {
         Some(profile.name.clone())
     } else {
         let names: Vec<String> = folder_stack
             .iter()
-            .map(|fid| profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()))
+            .enumerate()
+            .map(|(idx, frame)| {
+                let name = profile
+                    .folders
+                    .get(&frame.folder_id)
+                    .map(|f| f.name.clone())
+                    .unwrap_or_else(|| frame.folder_id.clone());
+                let count = profile
+                    .folders
+                    .get(&frame.folder_id)
+                    .map(|f| f.page_count())
+                    .unwrap_or(1);
+                if idx + 1 == folder_stack.len() && count > 1 {
+                    format!("{name} ({}/{count})", frame.page_index + 1)
+                } else {
+                    name
+                }
+            })
             .collect();
         Some(format!("Root / {}", names.join(" / ")))
     }
@@ -110,7 +126,7 @@ fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[String]) -> Optio
 fn build_profile_key_map_payload(
     device: &DeviceDefinition,
     profile: &AppProfile,
-    folder_stack: &[String],
+    folder_stack: &[FolderFrame],
     selected_control_id: Option<&str>,
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
@@ -153,10 +169,20 @@ fn build_profile_key_map_payload(
                     .filter(|b| !matches!(b.primary_action, ActionKind::Disabled) || b.custom_label.is_some())
                     .map(|b| b.custom_label.clone().unwrap_or_else(|| short_action_label(&b.primary_action)))
             };
-            let icon_name = if is_folder {
+            let icon_name = if let Some(custom_icon) = binding
+                .and_then(|b| b.custom_icon.as_deref())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(custom_icon.to_string())
+            } else if is_folder {
                 Some("folder.fill".into())
             } else if is_back {
                 Some("arrow.uturn.backward".into())
+            } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::FolderPagePrev)) {
+                Some("chevron.left.circle.fill".into())
+            } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::FolderPageNext)) {
+                Some("chevron.right.circle.fill".into())
             } else if let Some(preview) = dock_preview {
                 preview.symbol_name.clone().or_else(|| Some("dock.rectangle".into()))
             } else if binding.is_some_and(|b| matches!(b.primary_action, ActionKind::DockWidget { .. })) {
@@ -218,7 +244,7 @@ fn build_profile_key_map_payload(
 pub fn build_profile_key_map_node(
     device: &DeviceDefinition,
     profile: &AppProfile,
-    folder_stack: &[String],
+    folder_stack: &[FolderFrame],
     selected_control_id: Option<&str>,
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
@@ -315,8 +341,9 @@ pub fn build_calibration_key_map_node(
 /// Builds the generic `set_keymap_overlay` payload exposing any device layout as a live interactive screen surface.
 pub fn build_overlay_spec_json(
     device: &DeviceDefinition,
+    device_config: &DeviceConfig,
     profile: &AppProfile,
-    folder_stack: &[String],
+    folder_stack: &[FolderFrame],
     active_control_ids: &[String],
     active_dial_direction: Option<&str>,
     dial_rotation_degrees: Option<f64>,
@@ -335,19 +362,40 @@ pub fn build_overlay_spec_json(
     payload.subtitle = None;
 
     let mut breadcrumb = vec![profile.name.clone()];
-    for fid in folder_stack {
-        breadcrumb.push(profile.folders.get(fid).map(|f| f.name.clone()).unwrap_or_else(|| fid.clone()));
+    for (idx, frame) in folder_stack.iter().enumerate() {
+        let name = profile
+            .folders
+            .get(&frame.folder_id)
+            .map(|f| f.name.clone())
+            .unwrap_or_else(|| frame.folder_id.clone());
+        let count = profile
+            .folders
+            .get(&frame.folder_id)
+            .map(|f| f.page_count())
+            .unwrap_or(1);
+        if idx + 1 == folder_stack.len() && count > 1 {
+            breadcrumb.push(format!("{name} ({}/{count})", frame.page_index + 1));
+        } else {
+            breadcrumb.push(name);
+        }
     }
+    let display_title = device_config
+        .custom_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&device.name);
 
     serde_json::json!({
         "id": format!("macropad_overlay:{}", device.id),
-        "title": device.name,
+        "title": display_title,
         "subtitle": profile.app_identifier.clone().unwrap_or_else(|| "All Applications".into()),
         "icon_name": if device.controls.iter().any(|c| c.has_display_lcd) { "square.grid.3x3.fill" } else { "dial.medium.fill" },
         "breadcrumb": breadcrumb,
         "can_go_back": !folder_stack.is_empty(),
         "back_action_id": format!("overlay_back:{}", device.id),
         "dismiss_action_id": format!("overlay_dismiss:{}", device.id),
+        "title_placement": device_config.name_placement.as_str(),
         "physical_width_mm": device.physical_width_mm,
         "physical_height_mm": device.physical_height_mm,
         "key_map": payload
@@ -376,6 +424,8 @@ pub fn short_action_label(action: &ActionKind) -> String {
         ActionKind::SwitchDialMode { target_mode_id } => target_mode_id.as_ref().map(|id| format!("Dial {id}")).unwrap_or_else(|| "Dial Mode".into()),
         ActionKind::OpenFolder { name, .. } => name.clone(),
         ActionKind::FolderBack => "Back".into(),
+        ActionKind::FolderPagePrev => "Prev Page".into(),
+        ActionKind::FolderPageNext => "Next Page".into(),
         ActionKind::ToggleKeyMapOverlay => "Pad Overlay".into(),
         ActionKind::ToggleRadialRing => "Radial Ring".into(),
         ActionKind::DockWidget { widget_id, tab_id } => {

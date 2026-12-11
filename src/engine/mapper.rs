@@ -8,10 +8,16 @@ use std::collections::HashMap;
 const MAX_ENCODER_STEPS_PER_PACKET: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderFrame {
+    pub folder_id: String,
+    pub page_index: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineOutcome {
     DispatchAction(ActionKind),
     DialModeSwitched { mode_id: String, mode_name: String },
-    FolderChanged { path: Vec<String> },
+    FolderChanged { path: Vec<FolderFrame> },
     ToggleKeyMapOverlay,
     ToggleRadialRing,
 }
@@ -29,19 +35,44 @@ struct PendingPress {
 #[derive(Debug, Default)]
 pub struct ActionEngine {
     pending_presses: HashMap<String, PendingPress>,
-    folder_stack: Vec<String>,
+    folder_stack: Vec<FolderFrame>,
 }
 
 impl ActionEngine {
     pub fn new() -> Self { Self::default() }
     pub fn pending_count(&self) -> usize { self.pending_presses.len() }
-    pub fn folder_stack(&self) -> &[String] { &self.folder_stack }
+    pub fn folder_stack(&self) -> &[FolderFrame] { &self.folder_stack }
+
+    pub fn current_folder_page(&self) -> usize {
+        self.folder_stack.last().map(|f| f.page_index).unwrap_or(0)
+    }
 
     pub fn enter_folder(&mut self, folder_id: impl Into<String>) {
         let id = folder_id.into();
-        if !id.is_empty() && self.folder_stack.last().map(String::as_str) != Some(id.as_str()) {
-            self.folder_stack.push(id);
+        if !id.is_empty() && self.folder_stack.last().map(|f| f.folder_id.as_str()) != Some(id.as_str()) {
+            self.folder_stack.push(FolderFrame { folder_id: id, page_index: 0 });
         }
+    }
+
+    pub fn set_folder_page(&mut self, page_index: usize, total_pages: usize) -> bool {
+        let Some(top) = self.folder_stack.last_mut() else { return false; };
+        let clamped = page_index.min(total_pages.saturating_sub(1));
+        if top.page_index == clamped {
+            return false;
+        }
+        top.page_index = clamped;
+        true
+    }
+
+    pub fn shift_folder_page(&mut self, delta: isize, total_pages: usize) -> bool {
+        let Some(top) = self.folder_stack.last_mut() else { return false; };
+        let max_idx = total_pages.saturating_sub(1) as isize;
+        let next = (top.page_index as isize + delta).clamp(0, max_idx) as usize;
+        if top.page_index == next {
+            return false;
+        }
+        top.page_index = next;
+        true
     }
 
     pub fn pop_folder(&mut self) -> bool {
@@ -182,6 +213,21 @@ impl ActionEngine {
                     outcomes.push(EngineOutcome::FolderChanged { path: self.folder_stack.clone() });
                 }
             }
+            ActionKind::FolderPagePrev | ActionKind::FolderPageNext => {
+                let delta = if matches!(action, ActionKind::FolderPagePrev) { -1 } else { 1 };
+                let page_count = self
+                    .folder_stack
+                    .last()
+                    .and_then(|frame| {
+                        active_profile(dev_cfg)
+                            .and_then(|p| p.folders.get(&frame.folder_id))
+                            .map(|f| f.page_count())
+                    })
+                    .unwrap_or(1);
+                if self.shift_folder_page(delta, page_count) {
+                    outcomes.push(EngineOutcome::FolderChanged { path: self.folder_stack.clone() });
+                }
+            }
             ActionKind::ToggleKeyMapOverlay => outcomes.push(EngineOutcome::ToggleKeyMapOverlay),
             ActionKind::ToggleRadialRing => outcomes.push(EngineOutcome::ToggleRadialRing),
             other => outcomes.push(EngineOutcome::DispatchAction(other)),
@@ -198,20 +244,30 @@ pub fn active_profile_mut(dev_cfg: &mut DeviceConfig) -> Option<&mut AppProfile>
     dev_cfg.profiles.get_mut(idx)
 }
 
-pub fn active_bindings_for_profile<'a>(profile: &'a AppProfile, folder_stack: &[String]) -> Option<&'a [ControlBinding]> {
-    if let Some(folder_id) = folder_stack.last() {
-        if let Some(folder) = profile.folders.get(folder_id) {
-            return Some(&folder.bindings);
+pub fn active_bindings_for_profile<'a>(
+    profile: &'a AppProfile,
+    folder_stack: &[FolderFrame],
+) -> Option<&'a [ControlBinding]> {
+    if let Some(frame) = folder_stack.last() {
+        if let Some(folder) = profile.folders.get(&frame.folder_id) {
+            return Some(folder.page_bindings(frame.page_index));
         }
     }
     Some(&profile.bindings)
 }
 
-pub fn active_bindings<'a>(dev_cfg: &'a DeviceConfig, folder_stack: &[String]) -> Option<&'a [ControlBinding]> {
+pub fn active_bindings<'a>(
+    dev_cfg: &'a DeviceConfig,
+    folder_stack: &[FolderFrame],
+) -> Option<&'a [ControlBinding]> {
     active_bindings_for_profile(active_profile(dev_cfg)?, folder_stack)
 }
 
-fn active_binding<'a>(dev_cfg: &'a DeviceConfig, folder_stack: &[String], control_id: &str) -> Option<&'a ControlBinding> {
+fn active_binding<'a>(
+    dev_cfg: &'a DeviceConfig,
+    folder_stack: &[FolderFrame],
+    control_id: &str,
+) -> Option<&'a ControlBinding> {
     active_bindings(dev_cfg, folder_stack)?.iter().find(|b| b.control_id == control_id)
 }
 
@@ -261,6 +317,8 @@ pub fn action_to_ipc(action: &ActionKind) -> Option<(&'static str, Value)> {
         ActionKind::SwitchDialMode { .. }
         | ActionKind::OpenFolder { .. }
         | ActionKind::FolderBack
+        | ActionKind::FolderPagePrev
+        | ActionKind::FolderPageNext
         | ActionKind::ToggleKeyMapOverlay
         | ActionKind::ToggleRadialRing
         | ActionKind::ToggleCheatSheet

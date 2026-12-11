@@ -3,9 +3,10 @@ use crate::engine::switch_dial_mode;
 use crate::extension::{MacroPadState, SyncMask};
 use crate::extension_profile_actions::parse_profile_scope;
 use crate::learning::{LearningPhase, LearningSession};
+use crate::devices::is_virtual_device_id;
 use crate::model::{
     preset_profile_for_device, ActionKind, ControlKind, DeviceConfig, MediaCommand, MouseOperation,
-    SystemOperation,
+    PadNamePlacement, SystemOperation,
 };
 use crate::transport::HardwareTransportCommand;
 use crate::ui::build_dial_mode_live_activity;
@@ -47,6 +48,18 @@ impl MacroPadState {
                 if let Some(v) = value.as_bool() {
                     self.config.show_live_activity_toasts = v;
                     return SyncMask::CONFIG_AND_SURFACES;
+                }
+            }
+            "draft_virtual_pad_name" => {
+                if let Some(name) = value.as_str() {
+                    self.draft_virtual_pad.0 = name.into();
+                    return SyncMask::NONE;
+                }
+            }
+            "draft_virtual_pad_preset" => {
+                if let Some(preset) = value.as_str() {
+                    self.draft_virtual_pad.1 = preset.into();
+                    return SyncMask::NONE;
                 }
             }
             "import_config" => {
@@ -127,6 +140,28 @@ impl MacroPadState {
                     return SyncMask::NONE;
                 }
             }
+            "custom_name" => {
+                if let Some(raw) = value.as_str() {
+                    let trimmed = raw.trim().to_string();
+                    self.config.ensure_device_config(&dev_def).custom_name =
+                        (!trimmed.is_empty()).then_some(trimmed.clone());
+                    if is_virtual_device_id(dev_id) && !trimmed.is_empty() {
+                        if let Some(vp) = self.config.virtual_pads.iter_mut().find(|p| p.id == dev_id) {
+                            vp.name = trimmed;
+                        }
+                    }
+                    return SyncMask::CONFIG_AND_SURFACES;
+                }
+            }
+            "name_placement" => {
+                if let Some(raw) = value.as_str() {
+                    self.config.ensure_device_config(&dev_def).name_placement = PadNamePlacement::parse(raw);
+                    return SyncMask::CONFIG_AND_SURFACES;
+                }
+            }
+            "toggle_hotkey" => {
+                return self.handle_device_toggle_hotkey(dev_id, &value);
+            }
             _ => {}
         }
         SyncMask::NONE
@@ -169,6 +204,10 @@ impl MacroPadState {
             "toggle_offline_preview" => {
                 self.offline_preview = !self.offline_preview;
                 SyncMask::SURFACES
+            }
+            "add_virtual_pad" => {
+                let (name, preset) = self.draft_virtual_pad.clone();
+                self.add_virtual_pad(&name, &preset)
             }
             "start_open_learning" => {
                 self.onboarding.active = true;
@@ -257,6 +296,8 @@ impl MacroPadState {
         }
         match sub {
             "add_app_profile" => self.add_application_profile(dev_id),
+            "duplicate_virtual_pad" => self.duplicate_virtual_pad(dev_id),
+            "delete_virtual_pad" => self.delete_virtual_pad(dev_id, ctx).await,
             "start_learning" => {
                 self.onboarding.active = true;
                 self.onboarding.step = 3;

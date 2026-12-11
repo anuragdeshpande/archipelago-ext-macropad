@@ -331,7 +331,7 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     }));
     ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
 
-    mk2_press[4] = 0x01; // Key 1 (auto FolderBack) -> exits back to Bank 1
+    mk2_press[18] = 0x01; // Key 15 (auto FolderBack on last slot) -> exits back to Root
     ipc.send_event("host_hid_event", json!({
         "kind": "input_report",
         "device_key": "hid-0fd9-0080-00114000-000c",
@@ -488,6 +488,39 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     });
     assert!(!previewed["payload"].to_string().contains("Key Bank"));
     assert!(previewed["payload"].to_string().contains("device_subpanel:elgato-streamdeck-mk2"));
+
+    // 10. Create Virtual Pad -> bind custom icon + paginated folder -> verify overlay + ring targets over IPC
+    ipc2.send_event("value_changed", json!({
+        "control_id": "virtual_pad_name_input",
+        "action_id": "draft_virtual_pad_name",
+        "value": "Deck Virtual"
+    }));
+    ipc2.send_event("value_changed", json!({
+        "control_id": "virtual_pad_preset_picker",
+        "action_id": "draft_virtual_pad_preset",
+        "value": "4x3"
+    }));
+    ipc2.send_event("button_clicked", json!({ "action_id": "add_virtual_pad" }));
+    ipc2.recv_until(timeout, |f| {
+        f["method"] == "set_ring_targets" && f["payload"].to_string().contains("overlay_toggle:virtual-1")
+    });
+
+    ipc2.send_event("value_changed", json!({
+        "control_id": "k2_icon",
+        "action_id": "dev:virtual-1:prof:global:ctrl:k2:icon",
+        "value": "iconpack://bootstrap/music-note-beamed"
+    }));
+    ipc2.recv_until(timeout, |f| {
+        f["method"] == "render_icon_tiles" && f["payload"].to_string().contains("iconpack://bootstrap/music-note-beamed")
+    });
+
+    ipc2.send_event("button_clicked", json!({ "action_id": "overlay_toggle:virtual-1" }));
+    let vpad_overlay = ipc2.recv_until(timeout, |f| {
+        f["method"] == "set_keymap_overlay" && f["payload"]["id"] == "macropad_overlay:virtual-1"
+    });
+    assert_eq!(vpad_overlay["payload"]["title"], "Deck Virtual");
+    assert_eq!(vpad_overlay["payload"]["title_placement"], "top_center");
+
     assert_eq!(ipc2.terminate(), 0);
 
     let _ = std::fs::remove_dir_all(&dir);

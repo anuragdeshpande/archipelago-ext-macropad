@@ -1,8 +1,10 @@
 use crate::devices::ack05::{
     ACK05_BLE_HID_SERVICE_UUID, ACK05_BLE_VENDOR_SERVICE_UUID, ACK05_PRODUCT_ID, ACK05_VENDOR_ID,
 };
-use crate::devices::{DeviceDescriptorRegistry, DeviceDriver, ELGATO_VENDOR_ID};
-use crate::engine::ActionEngine;
+use crate::devices::{
+    virtual_pad_blueprint, DeviceDescriptorRegistry, DeviceDriver, ELGATO_VENDOR_ID,
+};
+use crate::engine::{ActionEngine, FolderFrame};
 use crate::extension_profile_actions::{parse_ctrl_scope, parse_profile_scope};
 use crate::extension_ui_actions::parse_device_action;
 use crate::learning::LearningSession;
@@ -53,9 +55,10 @@ pub struct MacroPadState {
     pub engines: HashMap<String, ActionEngine>,
     pub telemetry_by_key: HashMap<String, DeviceTelemetry>,
     pub selected_controls: HashMap<String, String>,
-    pub editor_folder_stacks: HashMap<(String, String), Vec<String>>,
+    pub editor_folder_stacks: HashMap<(String, String), Vec<FolderFrame>>,
     pub running_apps: Vec<(String, String)>,
     pub draft_new_profiles: HashMap<String, (String, String)>,
+    pub draft_virtual_pad: (String, String),
     pub dial_pulse_visible: HashMap<String, bool>,
     pub active_overlay_device_id: Option<String>,
     pub learning: LearningSession,
@@ -67,6 +70,8 @@ pub struct MacroPadState {
     pub low_battery_alerted: HashSet<String>,
     pub dock_widget_catalog: Vec<DockWidgetKeyDescriptor>,
     pub dock_widget_previews: HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    pub custom_icon_tiles: HashMap<String, Vec<u8>>,
+    pub folder_notices: HashMap<String, String>,
     pub last_lcd_frames: HashMap<(String, usize), Vec<u8>>,
 }
 
@@ -91,6 +96,7 @@ impl MacroPadState {
             editor_folder_stacks: HashMap::new(),
             running_apps: Vec::new(),
             draft_new_profiles: HashMap::new(),
+            draft_virtual_pad: (String::new(), "4x3".into()),
             dial_pulse_visible: HashMap::new(),
             active_overlay_device_id: None,
             learning: LearningSession::from_blueprint(&blueprint),
@@ -102,6 +108,8 @@ impl MacroPadState {
             low_battery_alerted: HashSet::new(),
             dock_widget_catalog: default_dock_widget_catalog(),
             dock_widget_previews: HashMap::new(),
+            custom_icon_tiles: HashMap::new(),
+            folder_notices: HashMap::new(),
             last_lcd_frames: HashMap::new(),
         }
     }
@@ -175,7 +183,7 @@ impl MacroPadState {
         let raw_attached = self.transports.attached_devices();
         let all_defs = self.registry.all_cloned();
 
-        let owned: Vec<OwnedEntry> = if !raw_attached.is_empty() {
+        let mut owned: Vec<OwnedEntry> = if !raw_attached.is_empty() {
             raw_attached
                 .iter()
                 .map(|dev| {
@@ -217,6 +225,35 @@ impl MacroPadState {
             Vec::new()
         };
 
+        for vpad in &self.config.virtual_pads {
+            let definition = virtual_pad_blueprint(vpad);
+            let device_config = self
+                .config
+                .device_config(&definition.id)
+                .cloned()
+                .unwrap_or_else(|| DeviceConfig::clean_for_device(&definition));
+            let selected_control_id = self.selected_control_for(&definition);
+            let (draft_profile_name, draft_profile_bundle_id) = self
+                .draft_new_profiles
+                .get(&definition.id)
+                .cloned()
+                .unwrap_or_default();
+            owned.push(OwnedEntry {
+                definition,
+                device_config,
+                transport_label: "Virtual Pad",
+                battery_percent: None,
+                is_charging: false,
+                has_blueprint: true,
+                selected_control_id,
+                active_control_ids: Vec::new(),
+                active_dial_direction: None,
+                dial_rotation_degrees: None,
+                draft_profile_name,
+                draft_profile_bundle_id,
+            });
+        }
+
         let entries: Vec<DeviceRenderEntry<'_>> = owned
             .iter()
             .map(|o| DeviceRenderEntry {
@@ -253,6 +290,9 @@ impl MacroPadState {
             exported_json_preview: self.exported_json_preview.as_deref(),
             running_apps: &self.running_apps,
             folder_stacks: &self.editor_folder_stacks,
+            folder_notices: &self.folder_notices,
+            virtual_draft_name: &self.draft_virtual_pad.0,
+            virtual_draft_preset: &self.draft_virtual_pad.1,
             dock_catalog: &self.dock_widget_catalog,
             dock_previews: &self.dock_widget_previews,
         })
@@ -292,9 +332,11 @@ impl MacroPadState {
                     if let Some(ref h) = b.hold_action { record_action(h); }
                 }
                 for folder in prof.folders.values() {
-                    for b in &folder.bindings {
-                        record_action(&b.primary_action);
-                        if let Some(ref h) = b.hold_action { record_action(h); }
+                    for page in &folder.pages {
+                        for b in &page.bindings {
+                            record_action(&b.primary_action);
+                            if let Some(ref h) = b.hold_action { record_action(h); }
+                        }
                     }
                 }
             }
@@ -343,6 +385,8 @@ impl MacroPadState {
         if mask.persist {
             self.persist_config();
             self.sync_dock_widget_subscriptions(ctx).await;
+            self.sync_host_event_subscriptions(ctx).await;
+            self.sync_icon_tile_requests(ctx).await;
         }
         if mask.lcd { self.sync_device_lcd_layer(ctx).await; }
         if mask.surfaces {
@@ -363,9 +407,19 @@ impl MacroPadState {
     }
 
     pub fn device_definition_by_id(&self, device_id: &str) -> Option<DeviceDefinition> {
-        self.registry.get(device_id).cloned().or_else(|| {
-            self.drivers.values().map(|d| d.blueprint()).find(|bp| bp.id == device_id)
-        })
+        self.registry
+            .get(device_id)
+            .cloned()
+            .or_else(|| {
+                self.config
+                    .virtual_pads
+                    .iter()
+                    .find(|p| p.id == device_id)
+                    .map(virtual_pad_blueprint)
+            })
+            .or_else(|| {
+                self.drivers.values().map(|d| d.blueprint()).find(|bp| bp.id == device_id)
+            })
     }
 
     pub fn handle_desktop_response(&mut self, payload: &Value) -> SyncMask {
@@ -400,6 +454,8 @@ impl MacroPadState {
             "open_url" => ActionKind::OpenUrl { url: "https://archipelago.app".into() },
             "toggle_overlay" => ActionKind::ToggleKeyMapOverlay,
             "toggle_ring" => ActionKind::ToggleRadialRing,
+            "folder_page_prev" => ActionKind::FolderPagePrev,
+            "folder_page_next" => ActionKind::FolderPageNext,
             "dock_widget" => ActionKind::DockWidget {
                 widget_id: "archipelago.perfMonitor".into(),
                 tab_id: Some("cpu".into()),
@@ -461,9 +517,10 @@ impl ArchipelagoExtension for MacroPadExtension {
             HardwareTransportCommand::RescanDevices,
         ];
         self.state.send_transport_commands(&cmds, ctx).await;
-        ctx.send_raw_event("subscribe_host_events", json!({ "events": ["frontmost_app", "dock_widgets"] })).await;
+        self.state.sync_host_event_subscriptions(ctx).await;
         ctx.send_raw_event("desktop_query_running_apps", json!({ "request_id": "init-apps" })).await;
         self.state.sync_dock_widget_subscriptions(ctx).await;
+        self.state.sync_icon_tile_requests(ctx).await;
         self.state.sync_surfaces(ctx).await;
         self.state.sync_device_lcd_layer(ctx).await;
     }
@@ -473,7 +530,9 @@ impl ArchipelagoExtension for MacroPadExtension {
             ExtensionEvent::ValueChanged { action_id, value, .. } => self.state.handle_value_changed(&action_id, value, ctx).await,
             ExtensionEvent::ShortcutChanged { action_id, shortcut, .. } => {
                 if let Some((dev_id, sub)) = parse_device_action(&action_id) {
-                    if let Some((prof_id, tail)) = parse_profile_scope(sub) {
+                    if sub == "toggle_hotkey" {
+                        self.state.handle_device_toggle_hotkey(dev_id, &shortcut)
+                    } else if let Some((prof_id, tail)) = parse_profile_scope(sub) {
                         if let Some((ctrl_id, op)) = parse_ctrl_scope(tail) {
                             self.state.handle_profile_shortcut(dev_id, prof_id, ctrl_id, op, &shortcut)
                         } else { SyncMask::NONE }
@@ -491,6 +550,7 @@ impl ArchipelagoExtension for MacroPadExtension {
                 "host_desktop_response" => self.state.handle_desktop_response(&payload),
                 "host_dock_widgets_catalog" => self.state.handle_dock_widgets_catalog_event(&payload),
                 "host_dock_widget_previews" => self.state.handle_dock_widget_previews_event(&payload),
+                "host_icon_tiles" => self.state.handle_host_icon_tiles_event(&payload),
                 "__poll_tick" => self.state.poll_runtime_tick(ctx).await,
                 _ => SyncMask::NONE,
             },

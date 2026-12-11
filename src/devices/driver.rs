@@ -76,6 +76,17 @@ pub trait DeviceDriver: Send + Sync {
         Vec::new()
     }
 
+    /// Renders `(slot_index, jpeg_bytes)` per LCD key using optional Dock Widget previews and host-rasterized custom icon tiles.
+    fn render_lcd_jpegs_with_icons(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+        _icon_tiles: &HashMap<String, Vec<u8>>,
+    ) -> Vec<(usize, Vec<u8>)> {
+        self.render_lcd_jpegs(bindings, device, previews)
+    }
+
     /// Packetizes a single LCD slot's JPEG bytes into transport HID output commands.
     fn encode_lcd_slot_commands(
         &self,
