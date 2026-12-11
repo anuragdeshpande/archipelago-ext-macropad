@@ -61,12 +61,15 @@ impl MacroPadState {
                 continue;
             }
             let fstack = self.engines.get(&key).map(ActionEngine::folder_stack).unwrap_or(&[]);
+            let btn_count = bp.controls.iter().filter(|c| c.kind == crate::model::ControlKind::Button).count().max(1);
+            let key_number_offset = fstack.last().map(|f| f.page_index * btn_count).unwrap_or(0);
             if let Some(bindings) = active_bindings(dev_cfg, fstack) {
-                let slots = drv.render_lcd_jpegs_with_icons(
+                let slots = drv.render_lcd_jpegs_with_context(
                     bindings,
                     &bp,
                     &self.dock_widget_previews,
                     &self.custom_icon_tiles,
+                    key_number_offset,
                 );
                 let mut cmds = Vec::new();
                 for (slot_idx, jpeg) in slots {

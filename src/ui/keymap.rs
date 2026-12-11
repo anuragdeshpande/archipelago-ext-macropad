@@ -1,9 +1,13 @@
 use crate::engine::{active_bindings_for_profile, FolderFrame};
 use crate::model::{
     preview_cache_key, ActionKind, AppProfile, ControlBinding, ControlKind, ControlShape,
-    DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot,
+    DeviceDefinition, DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot,
 };
 use crate::ui::inspector::build_control_popover_tabs;
+pub use crate::ui::keymap_overlay::{
+    build_device_appearance_node, build_overlay_spec_json, inject_interactive_key_maps,
+    short_action_label,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -40,6 +44,12 @@ pub struct InteractiveKeyMapControl {
     #[serde(default)]
     pub is_folder: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub popover_clear_action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub popover_clear_tooltip: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub double_click_action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub active_direction: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rotation_degrees: Option<f64>,
@@ -51,6 +61,21 @@ pub struct InteractiveKeyMapControl {
     pub preview_rgb_b64: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_size_px: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InteractiveKeyMapPager {
+    pub current_page: usize,
+    pub page_count: usize,
+    pub page_titles: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub select_page_action_prefix: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub prev_page_action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_page_action_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reorder_page_action_prefix: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -66,6 +91,10 @@ pub struct InteractiveKeyMapPayload {
     pub show_all_labels: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub appearance_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub navigation_context_key: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pager: Option<InteractiveKeyMapPager>,
     pub controls: Vec<InteractiveKeyMapControl>,
 }
 
@@ -123,7 +152,7 @@ fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[FolderFrame]) -> 
 }
 
 /// Shared DRY builder mapping any device + binding slice into `InteractiveKeyMapPayload`.
-fn build_profile_key_map_payload(
+pub(crate) fn build_profile_key_map_payload(
     device: &DeviceDefinition,
     profile: &AppProfile,
     folder_stack: &[FolderFrame],
@@ -140,15 +169,56 @@ fn build_profile_key_map_payload(
     dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> InteractiveKeyMapPayload {
     let bindings: &[ControlBinding] = active_bindings_for_profile(profile, folder_stack).unwrap_or(&[]);
+    let button_count = device
+        .controls
+        .iter()
+        .filter(|c| c.kind == ControlKind::Button)
+        .count()
+        .max(1);
+    let page_index = folder_stack.last().map(|f| f.page_index).unwrap_or(0);
+    let page_offset = page_index * button_count;
+    let mut button_ordinal = 0usize;
+
     let controls = device
         .controls
         .iter()
         .enumerate()
         .map(|(idx, ctrl)| {
             let geom = ctrl.geometry.clone().unwrap_or_else(|| default_geometry(idx, ctrl.kind));
+            let display_label = if ctrl.kind == ControlKind::Button {
+                let n = page_offset + button_ordinal + 1;
+                button_ordinal += 1;
+                format!("Key {n}")
+            } else {
+                ctrl.label.clone()
+            };
             let binding = bindings.iter().find(|b| b.control_id == ctrl.id);
             let is_folder = binding.is_some_and(|b| matches!(b.primary_action, ActionKind::OpenFolder { .. }));
             let is_back = binding.is_some_and(|b| matches!(b.primary_action, ActionKind::FolderBack));
+            let has_clearable_primary = binding
+                .is_some_and(|b| !matches!(b.primary_action, ActionKind::Disabled));
+            let double_click_action_id = if include_popover_tabs {
+                binding.and_then(|b| match &b.primary_action {
+                    ActionKind::OpenFolder { folder_id, .. } => {
+                        Some(format!("dev:{}:prof:{}:enter_folder:{}", device.id, profile.id, folder_id))
+                    }
+                    _ => None,
+                })
+            } else {
+                None
+            };
+            let (popover_clear_action_id, popover_clear_tooltip) =
+                if include_popover_tabs && ctrl.kind == ControlKind::Button && has_clearable_primary {
+                    (
+                        Some(format!(
+                            "dev:{}:prof:{}:ctrl:{}:clear_primary",
+                            device.id, profile.id, ctrl.id
+                        )),
+                        Some("Clear Primary Action".into()),
+                    )
+                } else {
+                    (None, None)
+                };
             let dock_preview = binding.and_then(|b| match &b.primary_action {
                 ActionKind::DockWidget { widget_id, tab_id } => {
                     dock_previews.get(&preview_cache_key(widget_id, tab_id.as_deref()))
@@ -198,7 +268,7 @@ fn build_profile_key_map_payload(
             let is_physically_active = active_control_ids.iter().any(|id| id == &ctrl.id);
             InteractiveKeyMapControl {
                 id: ctrl.id.clone(),
-                label: ctrl.label.clone(),
+                label: display_label.clone(),
                 sublabel,
                 kind: ctrl.kind,
                 shape: geom.shape,
@@ -213,20 +283,62 @@ fn build_profile_key_map_payload(
                 action_id: Some(format!("{action_prefix}:{}", ctrl.id)),
                 icon_name,
                 is_folder,
+                popover_clear_action_id,
+                popover_clear_tooltip,
+                double_click_action_id,
                 active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
                     .then(|| active_dial_direction.map(str::to_string))
                     .flatten(),
                 rotation_degrees: (ctrl.kind == ControlKind::RotaryEncoder)
                     .then_some(dial_rotation_degrees)
                     .flatten(),
-                popover_title: include_popover_tabs.then(|| format!("{} · {}", profile.name, ctrl.label)),
+                popover_title: include_popover_tabs.then(|| format!("{} · {}", profile.name, display_label)),
                 popover_tabs: include_popover_tabs
-                    .then(|| build_control_popover_tabs(device, profile, ctrl, binding, hold_threshold_ms, dock_catalog)),
+                    .then(|| build_control_popover_tabs(device, profile, ctrl, &display_label, binding, hold_threshold_ms, dock_catalog)),
                 preview_rgb_b64: dock_preview.and_then(|p| p.preview_rgb_b64.clone()),
                 preview_size_px: dock_preview.and_then(|p| p.preview_rgb_b64.as_ref().and(p.preview_size_px)),
             }
         })
         .collect();
+
+    let nav_context = if folder_stack.is_empty() {
+        format!("{}:root", profile.id)
+    } else {
+        let chain: Vec<String> = folder_stack
+            .iter()
+            .map(|f| format!("{}:p{}", f.folder_id, f.page_index))
+            .collect();
+        format!("{}:{}", profile.id, chain.join("/"))
+    };
+
+    let pager = if include_popover_tabs {
+        folder_stack.last().and_then(|top| {
+            let folder = profile.folders.get(&top.folder_id)?;
+            let count = folder.page_count();
+            if count <= 1 {
+                return None;
+            }
+            let prefix = format!("dev:{}:prof:{}", device.id, profile.id);
+            let page_titles = (0..count)
+                .map(|i| {
+                    let start = i * button_count + 1;
+                    let end = (i + 1) * button_count;
+                    format!("Page {} ({start}–{end})", i + 1)
+                })
+                .collect();
+            Some(InteractiveKeyMapPager {
+                current_page: top.page_index.min(count.saturating_sub(1)),
+                page_count: count,
+                page_titles,
+                select_page_action_prefix: Some(format!("{prefix}:folder_select_page:")),
+                prev_page_action_id: Some(format!("{prefix}:folder_page_prev")),
+                next_page_action_id: Some(format!("{prefix}:folder_page_next")),
+                reorder_page_action_prefix: Some(format!("{prefix}:folder_reorder_page:")),
+            })
+        })
+    } else {
+        None
+    };
 
     InteractiveKeyMapPayload {
         title: Some(device.name.clone()),
@@ -236,6 +348,8 @@ fn build_profile_key_map_payload(
         orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
         show_all_labels,
         appearance_key: Some(format!("macropad_overlay:{}", device.id)),
+        navigation_context_key: Some(nav_context),
+        pager,
         controls,
     }
 }
@@ -302,6 +416,9 @@ pub fn build_calibration_key_map_node(
                 action_id: None,
                 icon_name: is_verified.then(|| "checkmark.circle.fill".into()),
                 is_folder: false,
+                popover_clear_action_id: None,
+                popover_clear_tooltip: None,
+                double_click_action_id: None,
                 active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
                     .then(|| active_dial_direction.map(str::to_string))
                     .flatten(),
@@ -328,6 +445,8 @@ pub fn build_calibration_key_map_node(
         orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
         show_all_labels: true,
         appearance_key: Some(format!("macropad_overlay:{}", device.id)),
+        navigation_context_key: None,
+        pager: None,
         controls,
     };
 
@@ -336,153 +455,4 @@ pub fn build_calibration_key_map_node(
         "id": format!("macropad_calibration_keymap:{}", device.id),
         "payload": payload
     })
-}
-
-/// Builds the generic `set_keymap_overlay` payload exposing any device layout as a live interactive screen surface.
-pub fn build_overlay_spec_json(
-    device: &DeviceDefinition,
-    device_config: &DeviceConfig,
-    profile: &AppProfile,
-    folder_stack: &[FolderFrame],
-    active_control_ids: &[String],
-    active_dial_direction: Option<&str>,
-    dial_rotation_degrees: Option<f64>,
-    hold_threshold_ms: u64,
-    dock_catalog: &[DockWidgetKeyDescriptor],
-    dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
-) -> Value {
-    let mut payload = build_profile_key_map_payload(
-        device, profile, folder_stack, None, active_control_ids,
-        active_dial_direction, dial_rotation_degrees, profile.orientation_degrees, true,
-        hold_threshold_ms, false, &format!("overlay_trigger:{}", device.id),
-        dock_catalog, dock_previews,
-    );
-    // Avoid duplicating title/subtitle header inside the overlay canvas itself.
-    payload.title = None;
-    payload.subtitle = None;
-
-    let mut breadcrumb = vec![profile.name.clone()];
-    for (idx, frame) in folder_stack.iter().enumerate() {
-        let name = profile
-            .folders
-            .get(&frame.folder_id)
-            .map(|f| f.name.clone())
-            .unwrap_or_else(|| frame.folder_id.clone());
-        let count = profile
-            .folders
-            .get(&frame.folder_id)
-            .map(|f| f.page_count())
-            .unwrap_or(1);
-        if idx + 1 == folder_stack.len() && count > 1 {
-            breadcrumb.push(format!("{name} ({}/{count})", frame.page_index + 1));
-        } else {
-            breadcrumb.push(name);
-        }
-    }
-    let display_title = device_config
-        .custom_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or(&device.name);
-
-    serde_json::json!({
-        "id": format!("macropad_overlay:{}", device.id),
-        "title": display_title,
-        "subtitle": profile.app_identifier.clone().unwrap_or_else(|| "All Applications".into()),
-        "icon_name": if device.controls.iter().any(|c| c.has_display_lcd) { "square.grid.3x3.fill" } else { "dial.medium.fill" },
-        "breadcrumb": breadcrumb,
-        "can_go_back": !folder_stack.is_empty(),
-        "back_action_id": format!("overlay_back:{}", device.id),
-        "dismiss_action_id": format!("overlay_dismiss:{}", device.id),
-        "title_placement": device_config.name_placement.as_str(),
-        "physical_width_mm": device.physical_width_mm,
-        "physical_height_mm": device.physical_height_mm,
-        "key_map": payload
-    })
-}
-
-/// Formats a concise human-readable summary of an `ActionKind` for key tiles and labels.
-pub fn short_action_label(action: &ActionKind) -> String {
-    match action {
-        ActionKind::Shortcut { key, modifiers } => {
-            let mods: String = modifiers.iter().map(|m| match m.as_str() {
-                "command" | "cmd" => "⌘",
-                "shift" => "⇧",
-                "option" | "alt" => "⌥",
-                "control" | "ctrl" => "⌃",
-                other => other,
-            }).collect();
-            format!("{mods}{}", key.to_uppercase())
-        }
-        ActionKind::Macro { steps } => format!("Macro ({})", steps.len()),
-        ActionKind::Mouse { operation } => format!("{operation:?}"),
-        ActionKind::MediaControl { command } => format!("{command:?}"),
-        ActionKind::SystemAction { action } => format!("{action:?}"),
-        ActionKind::LaunchApp { app_identifier } => app_identifier.rsplit('.').next().unwrap_or(app_identifier).into(),
-        ActionKind::OpenUrl { .. } => "Open URL".into(),
-        ActionKind::SwitchDialMode { target_mode_id } => target_mode_id.as_ref().map(|id| format!("Dial {id}")).unwrap_or_else(|| "Dial Mode".into()),
-        ActionKind::OpenFolder { name, .. } => name.clone(),
-        ActionKind::FolderBack => "Back".into(),
-        ActionKind::FolderPagePrev => "Prev Page".into(),
-        ActionKind::FolderPageNext => "Next Page".into(),
-        ActionKind::ToggleKeyMapOverlay => "Pad Overlay".into(),
-        ActionKind::ToggleRadialRing => "Radial Ring".into(),
-        ActionKind::DockWidget { widget_id, tab_id } => {
-            if let Some(tab) = tab_id.as_deref().filter(|s| !s.is_empty()) {
-                tab.to_uppercase()
-            } else {
-                widget_id.rsplit('.').next().unwrap_or(widget_id).into()
-            }
-        }
-        ActionKind::ToggleCheatSheet | ActionKind::Disabled => "Unassigned".into(),
-    }
-}
-
-/// Builds a generic `surface_appearance` SDUI v2 node linking a device to host Glass overrides.
-pub fn build_device_appearance_node(device: &DeviceDefinition) -> Value {
-    serde_json::json!({
-        "type": "surface_appearance",
-        "id": format!("dev:{}:appearance", device.id),
-        "surface_key": format!("macropad_overlay:{}", device.id),
-        "surface_title": device.name,
-        "header_title": "Appearance"
-    })
-}
-
-/// Replaces `macropad_keymap_placeholder:<device_id>:<profile_id>`, `macropad_cal_keymap_placeholder:<device_id>`,
-/// and `macropad_appearance_placeholder:<device_id>` with their structured SDUI v2 nodes.
-pub fn inject_interactive_key_maps(
-    node: &mut Value,
-    maps: &HashMap<String, Value>,
-    cal_maps: &HashMap<String, Value>,
-    appearance_nodes: &HashMap<String, Value>,
-) {
-    if let Some(id) = node.get("id").and_then(Value::as_str) {
-        if let Some(key) = id.strip_prefix("macropad_keymap_placeholder:") {
-            if let Some(key_map) = maps.get(key) {
-                *node = key_map.clone();
-                return;
-            }
-        }
-        if let Some(dev_id) = id.strip_prefix("macropad_cal_keymap_placeholder:") {
-            if let Some(key_map) = cal_maps.get(dev_id) {
-                *node = key_map.clone();
-                return;
-            }
-        }
-        if let Some(dev_id) = id.strip_prefix("macropad_appearance_placeholder:") {
-            if let Some(appearance) = appearance_nodes.get(dev_id) {
-                *node = appearance.clone();
-                return;
-            }
-        }
-    }
-    for key in ["children", "destination_nodes"] {
-        if let Some(arr) = node.get_mut(key).and_then(Value::as_array_mut) {
-            for child in arr {
-                inject_interactive_key_maps(child, maps, cal_maps, appearance_nodes);
-            }
-        }
-    }
 }

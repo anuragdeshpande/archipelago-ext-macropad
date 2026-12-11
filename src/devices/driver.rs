@@ -87,6 +87,18 @@ pub trait DeviceDriver: Send + Sync {
         self.render_lcd_jpegs(bindings, device, previews)
     }
 
+    /// Renders `(slot_index, jpeg_bytes)` with explicit sequential key number offset (e.g. `15` on Page 2).
+    fn render_lcd_jpegs_with_context(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+        icon_tiles: &HashMap<String, Vec<u8>>,
+        _key_number_offset: usize,
+    ) -> Vec<(usize, Vec<u8>)> {
+        self.render_lcd_jpegs_with_icons(bindings, device, previews, icon_tiles)
+    }
+
     /// Packetizes a single LCD slot's JPEG bytes into transport HID output commands.
     fn encode_lcd_slot_commands(
         &self,

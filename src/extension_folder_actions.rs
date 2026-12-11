@@ -220,6 +220,71 @@ impl MacroPadState {
         SyncMask::ALL
     }
 
+    pub(crate) fn select_folder_page(
+        &mut self,
+        dev_id: &str,
+        prof_id: &str,
+        page_index: usize,
+    ) -> SyncMask {
+        let page_count = self.active_folder_page_count(dev_id, prof_id);
+        let key = (dev_id.to_string(), prof_id.to_string());
+        let Some(stack) = self.editor_folder_stacks.get_mut(&key) else {
+            return SyncMask::NONE;
+        };
+        let Some(top) = stack.last_mut() else {
+            return SyncMask::NONE;
+        };
+        top.page_index = page_index.min(page_count.saturating_sub(1));
+        self.folder_notices.remove(&format!("{dev_id}:{prof_id}"));
+        self.selected_controls.remove(dev_id);
+        self.sync_active_engine_folder(dev_id, prof_id);
+        SyncMask::LCD_AND_SURFACES
+    }
+
+    pub(crate) fn reorder_folder_page(
+        &mut self,
+        dev_def: &DeviceDefinition,
+        prof_id: &str,
+        from_idx: usize,
+        to_idx: usize,
+    ) -> SyncMask {
+        let key = (dev_def.id.clone(), prof_id.to_string());
+        let Some(fid) = self
+            .editor_folder_stacks
+            .get(&key)
+            .and_then(|s| s.last())
+            .map(|f| f.folder_id.clone())
+        else {
+            return SyncMask::NONE;
+        };
+        let mut final_dest = None;
+        let cfg = self.config.ensure_device_config(dev_def);
+        if let Some(folder) = cfg
+            .profiles
+            .iter_mut()
+            .find(|p| p.id == prof_id)
+            .and_then(|p| p.folders.get_mut(&fid))
+        {
+            if from_idx < folder.pages.len() && to_idx < folder.pages.len() && from_idx != to_idx {
+                let page = folder.pages.remove(from_idx);
+                folder.pages.insert(to_idx, page);
+                final_dest = Some(to_idx);
+            }
+        }
+        let Some(dest) = final_dest else {
+            return SyncMask::NONE;
+        };
+        if let Some(stack) = self.editor_folder_stacks.get_mut(&key) {
+            if let Some(top) = stack.last_mut() {
+                top.page_index = dest;
+            }
+        }
+        self.folder_notices.remove(&format!("{}:{prof_id}", dev_def.id));
+        self.selected_controls.remove(&dev_def.id);
+        self.sync_active_engine_folder(&dev_def.id, prof_id);
+        SyncMask::ALL
+    }
+
     pub(crate) fn sync_active_engine_folder(&mut self, dev_id: &str, prof_id: &str) {
         let is_active = self
             .config

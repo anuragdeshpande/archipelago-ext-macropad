@@ -2,6 +2,7 @@ pub mod builders;
 pub mod editor;
 pub mod inspector;
 pub mod keymap;
+pub mod keymap_overlay;
 pub mod onboarding;
 pub mod profile_layout;
 pub mod settings;

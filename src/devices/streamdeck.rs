@@ -245,6 +245,17 @@ impl DeviceDriver for StreamDeckDriver {
         previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
         icon_tiles: &HashMap<String, Vec<u8>>,
     ) -> Vec<(usize, Vec<u8>)> {
+        self.render_lcd_jpegs_with_context(bindings, device, previews, icon_tiles, 0)
+    }
+
+    fn render_lcd_jpegs_with_context(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+        icon_tiles: &HashMap<String, Vec<u8>>,
+        key_number_offset: usize,
+    ) -> Vec<(usize, Vec<u8>)> {
         device
             .controls
             .iter()
@@ -336,7 +347,7 @@ impl DeviceDriver for StreamDeckDriver {
                     ),
                     _ => (String::new(), false, [0x22, 0x24, 0x2A], TileGlyph::None),
                 };
-                let jpeg = render_key_tile_with_glyph(self.spec.icon_size_px, &label, idx + 1, is_bound, accent, glyph);
+                let jpeg = render_key_tile_with_glyph(self.spec.icon_size_px, &label, key_number_offset + idx + 1, is_bound, accent, glyph);
                 (idx, jpeg)
             })
             .collect()

@@ -576,3 +576,108 @@ fn enforced_back_key_virtual_pads_edge_titles_and_custom_icons() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn folder_popover_dedup_sequential_numbering_double_click_and_page_reorder() {
+    use archipelago_macropad::extension::MacroPadState;
+    use archipelago_macropad::ui::build_profile_key_map_node;
+    use serde_json::json;
+
+    let dir = std::env::temp_dir().join(format!("macropad-folder-ux-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut state = MacroPadState::new(ConfigStore::with_dir(&dir));
+
+    let mk2 = streamdeck_mk2_blueprint();
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k6:primary_kind", &json!("open_folder"));
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k6:folder_name", &json!("Media"));
+
+    let cfg = state.config.device_config(&mk2.id).unwrap();
+    let root_node = build_profile_key_map_node(
+        &mk2,
+        &cfg.profiles[0],
+        &[],
+        None,
+        &[],
+        None,
+        None,
+        0,
+        true,
+        350,
+        &state.dock_widget_catalog,
+        &state.dock_widget_previews,
+    );
+    let payload = &root_node["payload"];
+    assert_eq!(payload["navigation_context_key"], "global:root");
+    assert!(payload.get("pager").is_none());
+
+    let k6 = payload["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k6").unwrap();
+    assert_eq!(k6["label"], "Key 6");
+    assert_eq!(k6["sublabel"], "Media");
+    assert_eq!(k6["double_click_action_id"], "dev:elgato-streamdeck-mk2:prof:global:enter_folder:folder_1");
+    assert_eq!(k6["popover_clear_action_id"], "dev:elgato-streamdeck-mk2:prof:global:ctrl:k6:clear_primary");
+
+    // Inspect Single Press tab: exactly ONE text_input (Folder Name), ONE enter_folder button, and NO bottom clear button
+    let single_nodes = k6["popover_tabs"][0]["nodes"].as_array().unwrap();
+    let text_inputs: Vec<_> = single_nodes.iter().filter(|n| n["type"] == "text_input").collect();
+    assert_eq!(text_inputs.len(), 1, "Expected 1 unified name input, found {}", text_inputs.len());
+    assert_eq!(text_inputs[0]["label"], "Folder Name");
+    let open_buttons: Vec<_> = single_nodes
+        .iter()
+        .filter(|n| n["type"] == "button" && n["action_id"].as_str().is_some_and(|a| a.contains("enter_folder:")))
+        .collect();
+    assert_eq!(open_buttons.len(), 1, "Expected 1 open folder button");
+    let picker_pos = single_nodes.iter().position(|n| n["type"] == "picker").unwrap();
+    let open_pos = single_nodes.iter().position(|n| n["type"] == "button" && n["action_id"].as_str().is_some_and(|a| a.contains("enter_folder:"))).unwrap();
+    assert!(open_pos > picker_pos, "Open folder button must sit below Single Press Action picker");
+    assert!(!single_nodes.iter().any(|n| n["type"] == "button_group"), "Clear Primary Action must be header icon, not bottom button group");
+
+    // Enter folder, bind k1 on Page 1, add Page 2 & Page 3, bind k1 on Page 3, verify sequential numbering Key 16..30 and Key 31..45
+    let _ = state.handle_profile_button(&mk2.id, "global", "enter_folder:folder_1");
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k1:primary_kind", &json!("media"));
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k1:label", &json!("Page1Play"));
+
+    let _ = state.handle_profile_button(&mk2.id, "global", "folder_add_page");
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k1:label", &json!("Page2Cue"));
+
+    let _ = state.handle_profile_button(&mk2.id, "global", "folder_add_page");
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k1:primary_kind", &json!("open_url"));
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k1:label", &json!("Page3Web"));
+
+    let cfg2 = state.config.device_config(&mk2.id).unwrap();
+    let stack3 = state.editor_folder_stacks[&(mk2.id.clone(), "global".into())].clone();
+    assert_eq!(stack3[0].page_index, 2);
+    let p3_node = build_profile_key_map_node(
+        &mk2,
+        &cfg2.profiles[0],
+        &stack3,
+        None,
+        &[],
+        None,
+        None,
+        0,
+        true,
+        350,
+        &state.dock_widget_catalog,
+        &state.dock_widget_previews,
+    );
+    assert_eq!(p3_node["payload"]["navigation_context_key"], "global:folder_1:p2");
+    assert_eq!(p3_node["payload"]["pager"]["current_page"], 2);
+    assert_eq!(p3_node["payload"]["pager"]["page_count"], 3);
+    assert_eq!(p3_node["payload"]["pager"]["page_titles"], json!(["Page 1 (1–15)", "Page 2 (16–30)", "Page 3 (31–45)"]));
+    let p3_k1 = p3_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k1").unwrap();
+    let p3_k15 = p3_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k15").unwrap();
+    assert_eq!(p3_k1["label"], "Key 31");
+    assert_eq!(p3_k15["label"], "Key 45");
+    assert_eq!(p3_k1["popover_title"], "Global · Key 31");
+
+    // Drag-and-drop reorder Page 3 (index 2) to Page 1 (index 0)
+    let _ = state.handle_profile_button(&mk2.id, "global", "folder_reorder_page:2:0");
+    let stack_reordered = state.editor_folder_stacks[&(mk2.id.clone(), "global".into())].clone();
+    assert_eq!(stack_reordered[0].page_index, 0);
+    let cfg3 = state.config.device_config(&mk2.id).unwrap();
+    let folder = &cfg3.profiles[0].folders["folder_1"];
+    assert_eq!(folder.page_bindings(0).iter().find(|b| b.control_id == "k1").unwrap().custom_label.as_deref(), Some("Page3Web"));
+    assert_eq!(folder.page_bindings(1).iter().find(|b| b.control_id == "k1").unwrap().custom_label.as_deref(), Some("Page1Play"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

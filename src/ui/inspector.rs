@@ -2,11 +2,10 @@ use crate::model::{
     ActionKind, ControlBinding, DockWidgetKeyDescriptor, DockWidgetTabDescriptor, MediaCommand,
     MouseOperation, SystemOperation,
 };
-use crate::ui::builders::{btn_item, opt, picker, text_input};
+use crate::ui::builders::{opt, picker, text_input};
 use crate::ui::keymap::{short_action_label, InteractiveKeyMapPopoverTab};
 use archipelago_sdk::sdui::{
-    ButtonGroupNode, ButtonNode, ButtonStyle, LayoutAlignment, SDUINode, ShortcutRecorderNode,
-    StepperNode,
+    ButtonNode, ButtonStyle, SDUINode, ShortcutRecorderNode, StepperNode,
 };
 use serde_json::{json, Value};
 
@@ -195,15 +194,6 @@ fn build_action_config_nodes(
             ));
         }
         ActionKind::OpenFolder { folder_id, name } => {
-            nodes.push(text_input(
-                &pscope(dev_id, prof_id, ctrl_id, &format!("{prefix}_folder_name_input")),
-                "Folder Name",
-                name,
-                Some("Utilities"),
-                false,
-                &pscope(dev_id, prof_id, ctrl_id, "folder_name"),
-                true,
-            ));
             nodes.push(SDUINode::Button(
                 ButtonNode::new(
                     pscope(dev_id, prof_id, ctrl_id, &format!("open_folder_editor:{folder_id}")),
@@ -269,6 +259,7 @@ pub fn build_control_popover_tabs(
     device: &crate::model::DeviceDefinition,
     profile: &crate::model::AppProfile,
     ctrl: &crate::model::ControlDefinition,
+    display_label: &str,
     binding: Option<&ControlBinding>,
     hold_threshold_ms: u64,
     dock_catalog: &[DockWidgetKeyDescriptor],
@@ -316,14 +307,19 @@ pub fn build_control_popover_tabs(
     let primary = binding.map(|b| &b.primary_action).unwrap_or(&ActionKind::Disabled);
     let hold_action = binding.and_then(|b| b.hold_action.as_ref()).unwrap_or(&ActionKind::Disabled);
 
+    let (name_label, name_value, name_placeholder, name_action_id) = match primary {
+        ActionKind::OpenFolder { name, .. } => ("Folder Name", name.as_str(), "e.g. Media", "folder_name"),
+        _ => ("Key Label", custom_label, display_label, "label"),
+    };
+
     let mut single_values: Vec<Value> = vec![
         serde_json::to_value(text_input(
             &pscope(dev_id, prof_id, &ctrl.id, "label_input"),
-            "Key Label",
-            custom_label,
-            Some(&ctrl.label),
+            name_label,
+            name_value,
+            Some(name_placeholder),
             false,
-            &pscope(dev_id, prof_id, &ctrl.id, "label"),
+            &pscope(dev_id, prof_id, &ctrl.id, name_action_id),
             true,
         )).unwrap_or(Value::Null),
         json!({
@@ -337,41 +333,8 @@ pub fn build_control_popover_tabs(
             "is_disabled": false
         }),
     ];
-    if let ActionKind::OpenFolder { folder_id, name } = primary {
-        single_values.push(serde_json::to_value(text_input(
-            &pscope(dev_id, prof_id, &ctrl.id, "folder_name_input"),
-            "Folder Name",
-            name,
-            Some("Folder Name"),
-            false,
-            &pscope(dev_id, prof_id, &ctrl.id, "folder_name"),
-            true,
-        )).unwrap_or(Value::Null));
-        single_values.push(serde_json::to_value(SDUINode::ButtonGroup(ButtonGroupNode {
-            id: pscope(dev_id, prof_id, &ctrl.id, "enter_folder_btn_group"),
-            buttons: vec![btn_item(
-                &pscope(dev_id, prof_id, &ctrl.id, "enter_folder_btn"),
-                "Open & Edit Folder Keys",
-                Some("folder.badge.gearshape"),
-                &format!("dev:{dev_id}:prof:{prof_id}:enter_folder:{folder_id}"),
-                ButtonStyle::Prominent,
-            )],
-            spacing: 8.0,
-            alignment: LayoutAlignment::Leading,
-        })).unwrap_or(Value::Null));
-    }
     for n in build_action_config_nodes(dev_id, prof_id, &ctrl.id, "primary", "Single Press Action", primary, allow_folders, has_rotary, dock_catalog) {
         if let Ok(v) = serde_json::to_value(n) { single_values.push(v); }
-    }
-    if !matches!(primary, ActionKind::Disabled) {
-        if let Ok(v) = serde_json::to_value(SDUINode::ButtonGroup(ButtonGroupNode {
-            id: pscope(dev_id, prof_id, &ctrl.id, "clear_btn_group"),
-            buttons: vec![btn_item(&pscope(dev_id, prof_id, &ctrl.id, "clear_btn"), "Clear Primary Action", Some("xmark.circle"), &pscope(dev_id, prof_id, &ctrl.id, "clear_primary"), ButtonStyle::Destructive)],
-            spacing: 8.0,
-            alignment: LayoutAlignment::Leading,
-        })) {
-            single_values.push(v);
-        }
     }
 
     let mut dual_nodes = build_action_config_nodes(dev_id, prof_id, &ctrl.id, "hold", "Hold Action", hold_action, false, has_rotary, dock_catalog);

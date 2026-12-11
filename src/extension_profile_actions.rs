@@ -84,6 +84,7 @@ impl MacroPadState {
                 .is_some_and(|p| p.folders.contains_key(folder_id));
             if exists {
                 self.folder_notices.remove(&notice_key);
+                self.selected_controls.remove(dev_id);
                 let stack = self.editor_folder_stacks.entry(key).or_default();
                 if stack.last().map(|f| f.folder_id.as_str()) != Some(folder_id) {
                     stack.push(FolderFrame { folder_id: folder_id.to_string(), page_index: 0 });
@@ -93,9 +94,24 @@ impl MacroPadState {
             }
             return SyncMask::NONE;
         }
+        if let Some(idx_str) = tail.strip_prefix("folder_select_page:") {
+            if let Ok(idx) = idx_str.parse::<usize>() {
+                return self.select_folder_page(dev_id, prof_id, idx);
+            }
+            return SyncMask::NONE;
+        }
+        if let Some(pair) = tail.strip_prefix("folder_reorder_page:") {
+            if let Some((from_s, to_s)) = pair.split_once(':') {
+                if let (Ok(from_idx), Ok(to_idx)) = (from_s.parse::<usize>(), to_s.parse::<usize>()) {
+                    return self.reorder_folder_page(&dev_def, prof_id, from_idx, to_idx);
+                }
+            }
+            return SyncMask::NONE;
+        }
         match tail {
             "folder_up" => {
                 self.folder_notices.remove(&notice_key);
+                self.selected_controls.remove(dev_id);
                 if let Some(stack) = self.editor_folder_stacks.get_mut(&key) {
                     stack.pop();
                 }
@@ -104,12 +120,14 @@ impl MacroPadState {
             }
             "folder_root" => {
                 self.folder_notices.remove(&notice_key);
+                self.selected_controls.remove(dev_id);
                 self.editor_folder_stacks.remove(&key);
                 self.sync_active_engine_folder(dev_id, prof_id);
                 SyncMask::LCD_AND_SURFACES
             }
             "folder_page_prev" | "folder_page_next" => {
                 self.folder_notices.remove(&notice_key);
+                self.selected_controls.remove(dev_id);
                 let delta: isize = if tail == "folder_page_prev" { -1 } else { 1 };
                 let page_count = self.active_folder_page_count(dev_id, prof_id);
                 if let Some(stack) = self.editor_folder_stacks.get_mut(&key) {
@@ -121,8 +139,14 @@ impl MacroPadState {
                 self.sync_active_engine_folder(dev_id, prof_id);
                 SyncMask::LCD_AND_SURFACES
             }
-            "folder_add_page" => self.add_folder_page(&dev_def, prof_id),
-            "folder_remove_page" => self.remove_current_folder_page(&dev_def, prof_id),
+            "folder_add_page" => {
+                self.selected_controls.remove(dev_id);
+                self.add_folder_page(&dev_def, prof_id)
+            }
+            "folder_remove_page" => {
+                self.selected_controls.remove(dev_id);
+                self.remove_current_folder_page(&dev_def, prof_id)
+            }
             "folder_auto_pagination" => self.auto_place_folder_pagination(&dev_def, prof_id),
             "activate" => {
                 let cfg = self.config.ensure_device_config(&dev_def);
@@ -208,6 +232,7 @@ impl MacroPadState {
             return self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, folders| {
                 if let ActionKind::OpenFolder { folder_id, name } = &mut b.primary_action {
                     *name = new_name.clone();
+                    b.custom_label = Some(new_name.clone());
                     if let Some(f) = folders.get_mut(folder_id) {
                         f.name = new_name.clone();
                     }

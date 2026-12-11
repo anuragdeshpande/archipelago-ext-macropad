@@ -52,17 +52,13 @@ pub fn build_profile_subpanel_nodes(
                 .style(TextStyle::Body)
                 .bold(),
         ));
-        let mut nav_btns = vec![
-            btn_item(&format!("{prefix}:folder_up_btn"), "Up One Folder", Some("arrow.uturn.backward"), &format!("{prefix}:folder_up"), ButtonStyle::Default),
-            btn_item(&format!("{prefix}:folder_root_btn"), "Back to Root", Some("house"), &format!("{prefix}:folder_root"), ButtonStyle::Default),
-        ];
-        if top.page_index > 0 {
-            nav_btns.push(btn_item(&format!("{prefix}:page_prev_btn"), "Prev Page", Some("chevron.left"), &format!("{prefix}:folder_page_prev"), ButtonStyle::Default));
-        }
-        if top.page_index + 1 < page_count {
-            nav_btns.push(btn_item(&format!("{prefix}:page_next_btn"), "Next Page", Some("chevron.right"), &format!("{prefix}:folder_page_next"), ButtonStyle::Default));
-        }
-        header_children.push(btn_group(&format!("{prefix}:folder_nav_btns"), nav_btns));
+        header_children.push(btn_group(
+            &format!("{prefix}:folder_nav_btns"),
+            vec![
+                btn_item(&format!("{prefix}:folder_up_btn"), "Up One Folder", Some("arrow.uturn.backward"), &format!("{prefix}:folder_up"), ButtonStyle::Default),
+                btn_item(&format!("{prefix}:folder_root_btn"), "Back to Root", Some("house"), &format!("{prefix}:folder_root"), ButtonStyle::Default),
+            ],
+        ));
 
         let mut page_btns = vec![
             btn_item(&format!("{prefix}:add_page_btn"), "Add Page", Some("plus.rectangle.on.rectangle"), &format!("{prefix}:folder_add_page"), ButtonStyle::Default),
