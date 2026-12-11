@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "archipelago-macropad"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "archipelago-sdk",
  "async-trait",
@@ -17,9 +17,9 @@ dependencies = [
 
 [[package]]
 name = "archipelago-sdk"
-version = "0.2.1"
+version = "0.2.5"
 source = "sparse+https://raw.githubusercontent.com/anuragdeshpande/homebrew-tap/main/cargo-index/"
-checksum = "a40189baea4e0c362b19d0aa29e85c2a083f7a1cba4023979e3c7340abed43b5"
+checksum = "9f84b31aa4119518ae78b5c8712df8f938f98e119278f2862a3838ce3fc7b1d5"
 dependencies = [
  "async-trait",
  "bytes",

@@ -35,6 +35,7 @@ pub fn opt(id: impl Into<String>, title: impl Into<String>, subtitle: Option<Str
         icon: icon.map(Into::into),
         badge: None,
         is_disabled: disabled,
+        children: Vec::new(),
     }
 }
 

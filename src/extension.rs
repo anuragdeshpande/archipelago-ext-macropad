@@ -428,7 +428,7 @@ impl ArchipelagoExtension for MacroPadExtension {
     fn manifest(&self) -> ExtensionManifest {
         ExtensionManifestBuilder::new("com.archipelago.macropad")
             .name("MacroPad")
-            .version("0.3.0")
+            .version("0.3.1")
             .summary("Cross-platform generic macropad, dial, and touch-deck controller.")
             .description("Control XP-Pen ACK05, Elgato Stream Deck, and any learnable BLE or USB HID macropad natively in Archipelago.")
             .icon("dial.medium.fill")
@@ -509,7 +509,7 @@ mod tests {
         let ext = MacroPadExtension::with_store(ConfigStore::with_dir(std::env::temp_dir().join("archipelago-macropad-manifest-test")));
         let manifest = ext.manifest();
         assert_eq!(manifest.id, "com.archipelago.macropad");
-        assert_eq!(manifest.version, "0.3.0");
+        assert_eq!(manifest.version, "0.3.1");
         assert_eq!(manifest.permissions.len(), 3);
         assert!(manifest.permissions.iter().all(|p| !p.justification.is_empty()));
         assert!(ext.settings_pane().is_some());

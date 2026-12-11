@@ -91,6 +91,8 @@ pub fn build_settings_pane(state: &SettingsRenderState<'_>) -> SDUINode {
         is_enabled: state.config.enabled,
         action_id: "enable_toggle".into(),
         required_permissions: perms,
+        status_text: None,
+        status_tone: None,
     });
 
     let mut children = vec![header];

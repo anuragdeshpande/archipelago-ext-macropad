@@ -149,6 +149,15 @@ fn command_to_ipc(cmd: HostCommand) -> Result<IPCMessage, serde_json::Error> {
         HostCommand::ExpandDockWidget => ("expand_dock_widget", serde_json::json!({})),
         HostCommand::OpenCalendarApp { timestamp } => ("open_calendar_app", serde_json::json!({ "timestamp": timestamp })),
         HostCommand::RequestPermission { name } => ("request_permission", serde_json::json!({ "name": name })),
+        HostCommand::StartElementPicker { request_id, mode } => (
+            "start_element_picker",
+            serde_json::json!({ "request_id": request_id, "mode": mode }),
+        ),
+        HostCommand::CancelElementPicker => ("cancel_element_picker", serde_json::json!({})),
+        HostCommand::OpenExtensionSettings { extension_id } => (
+            "open_extension_settings",
+            serde_json::json!({ "extension_id": extension_id }),
+        ),
         HostCommand::RawEvent { method, payload } => {
             return Ok(IPCMessage::event(method, payload));
         }

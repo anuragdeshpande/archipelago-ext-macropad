@@ -148,7 +148,7 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
         f["kind"] == "handshake" && f["method"] == "register_extension"
     });
     assert_eq!(handshake["payload"]["id"], "com.archipelago.macropad");
-    assert_eq!(handshake["payload"]["version"], "0.3.0");
+    assert_eq!(handshake["payload"]["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(handshake["payload"]["permissions"].as_array().unwrap().len(), 3);
     assert!(!handshake["payload"]["surfaces"].to_string().contains("dock_widget"));
 
