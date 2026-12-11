@@ -17,6 +17,9 @@ jobs:
       - name: Setup Rust toolchain
         uses: dtolnay/rust-toolchain@stable
 
+      - name: Prefer rustup toolchain over Homebrew Rust
+        run: echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
       - name: Cache Cargo dependencies
         uses: actions/cache@v6
         with:
