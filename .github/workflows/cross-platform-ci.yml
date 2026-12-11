@@ -7,12 +7,9 @@ on:
 
 jobs:
   test-and-build:
-    name: Build & Test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, windows-latest]
-    runs-on: ${{ matrix.os }}
+    name: Build & Test (macOS Self-Hosted)
+    runs-on: [self-hosted, macOS, ARM64]
+    # Add a [self-hosted, Windows, X64] job here once win-archipelago-ext-macropad is registered.
     steps:
       - name: Checkout repository
         uses: actions/checkout@v7
@@ -27,9 +24,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-ci-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: macOS-cargo-ci-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-ci-
+            macOS-cargo-ci-
 
       - name: Run unit tests
         run: cargo test --verbose
