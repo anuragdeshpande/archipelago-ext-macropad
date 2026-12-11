@@ -611,10 +611,34 @@ fn folder_popover_dedup_sequential_numbering_double_click_and_page_reorder() {
     assert!(payload.get("pager").is_none());
 
     let k6 = payload["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k6").unwrap();
-    assert_eq!(k6["label"], "Key 6");
-    assert_eq!(k6["sublabel"], "Media");
+    assert_eq!(k6["label"], "Media");
+    assert!(k6.get("sublabel").is_none());
+    assert_eq!(k6["popover_title"], "Global · Key 6");
     assert_eq!(k6["double_click_action_id"], "dev:elgato-streamdeck-mk2:prof:global:enter_folder:folder_1");
     assert_eq!(k6["popover_clear_action_id"], "dev:elgato-streamdeck-mk2:prof:global:ctrl:k6:clear_primary");
+
+    // Assigning a custom icon to a folder key preserves both custom icon and folder flag
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k6:icon", &json!("iconpack://bootstrap/music-note"));
+    let cfg_icon = state.config.device_config(&mk2.id).unwrap();
+    let icon_node = build_profile_key_map_node(
+        &mk2, &cfg_icon.profiles[0], &[], None, &[], None, None, 0, true, 350,
+        &state.dock_widget_catalog, &state.dock_widget_previews,
+    );
+    let k6_icon = icon_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k6").unwrap();
+    assert_eq!(k6_icon["is_folder"], true);
+    assert_eq!(k6_icon["icon_name"], "iconpack://bootstrap/music-note");
+
+    // Clearing folder_name falls back to "Key 6" with no sublabel, then rename back to "Media"
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k6:folder_name", &json!(""));
+    let cfg_cleared = state.config.device_config(&mk2.id).unwrap();
+    let cleared_node = build_profile_key_map_node(
+        &mk2, &cfg_cleared.profiles[0], &[], None, &[], None, None, 0, true, 350,
+        &state.dock_widget_catalog, &state.dock_widget_previews,
+    );
+    let k6_cleared = cleared_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k6").unwrap();
+    assert_eq!(k6_cleared["label"], "Key 6");
+    assert!(k6_cleared.get("sublabel").is_none());
+    let _ = state.handle_profile_value(&mk2.id, "global", "ctrl:k6:folder_name", &json!("Media"));
 
     // Inspect Single Press tab: exactly ONE text_input (Folder Name), ONE enter_folder button, and NO bottom clear button
     let single_nodes = k6["popover_tabs"][0]["nodes"].as_array().unwrap();
@@ -665,10 +689,16 @@ fn folder_popover_dedup_sequential_numbering_double_click_and_page_reorder() {
     assert_eq!(p3_node["payload"]["pager"]["page_count"], 3);
     assert_eq!(p3_node["payload"]["pager"]["page_titles"], json!(["Page 1 (1–15)", "Page 2 (16–30)", "Page 3 (31–45)"]));
     let p3_k1 = p3_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k1").unwrap();
+    let p3_k2 = p3_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k2").unwrap();
+    let p3_k14 = p3_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k14").unwrap();
     let p3_k15 = p3_node["payload"]["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k15").unwrap();
-    assert_eq!(p3_k1["label"], "Key 31");
-    assert_eq!(p3_k15["label"], "Key 45");
+    assert_eq!(p3_k1["label"], "Page3Web");
+    assert!(p3_k1.get("sublabel").is_none());
     assert_eq!(p3_k1["popover_title"], "Global · Key 31");
+    assert_eq!(p3_k2["label"], "Key 32");
+    assert_eq!(p3_k14["label"], "Key 44");
+    assert_eq!(p3_k15["label"], "Back");
+    assert_eq!(p3_k15["popover_title"], "Global · Key 45");
 
     // Drag-and-drop reorder Page 3 (index 2) to Page 1 (index 0)
     let _ = state.handle_profile_button(&mk2.id, "global", "folder_reorder_page:2:0");

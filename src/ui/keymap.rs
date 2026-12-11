@@ -133,7 +133,8 @@ fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[FolderFrame]) -> 
                 let name = profile
                     .folders
                     .get(&frame.folder_id)
-                    .map(|f| f.name.clone())
+                    .map(|f| f.name.trim().to_string())
+                    .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| frame.folder_id.clone());
                 let count = profile
                     .folders
@@ -225,19 +226,49 @@ pub(crate) fn build_profile_key_map_payload(
                 }
                 _ => None,
             });
-            let sublabel = if ctrl.kind == ControlKind::RotaryEncoder {
-                profile.dial_modes.iter().find(|d| d.id == profile.active_dial_mode_id).map(|d| d.name.clone())
+            let (key_label, sublabel) = if ctrl.kind == ControlKind::RotaryEncoder {
+                (
+                    display_label.clone(),
+                    profile.dial_modes.iter().find(|d| d.id == profile.active_dial_mode_id).map(|d| d.name.clone()),
+                )
             } else if let Some(preview) = dock_preview {
-                let prefix = binding.and_then(|b| b.custom_label.clone()).unwrap_or_else(|| preview.title.clone());
-                if preview.value_text.is_empty() {
-                    Some(prefix)
+                let title = binding
+                    .and_then(|b| b.custom_label.as_deref())
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(preview.title.as_str())
+                    .to_string();
+                let value = (!preview.value_text.is_empty()).then(|| preview.value_text.clone());
+                (title, value)
+            } else if let Some(b) = binding {
+                let explicit_name = b
+                    .custom_label
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| match &b.primary_action {
+                        ActionKind::OpenFolder { folder_id, name } => (!name.trim().is_empty())
+                            .then_some(name.trim())
+                            .or_else(|| {
+                                profile
+                                    .folders
+                                    .get(folder_id)
+                                    .map(|f| f.name.trim())
+                                    .filter(|s| !s.is_empty())
+                            }),
+                        _ => None,
+                    });
+                if let Some(name) = explicit_name {
+                    (name.to_string(), None)
+                } else if !matches!(b.primary_action, ActionKind::Disabled) {
+                    let fallback = short_action_label(&b.primary_action);
+                    let sub = (!fallback.trim().is_empty()).then_some(fallback);
+                    (display_label.clone(), sub)
                 } else {
-                    Some(format!("{prefix} {}", preview.value_text))
+                    (display_label.clone(), None)
                 }
             } else {
-                binding
-                    .filter(|b| !matches!(b.primary_action, ActionKind::Disabled) || b.custom_label.is_some())
-                    .map(|b| b.custom_label.clone().unwrap_or_else(|| short_action_label(&b.primary_action)))
+                (display_label.clone(), None)
             };
             let icon_name = if let Some(custom_icon) = binding
                 .and_then(|b| b.custom_icon.as_deref())
@@ -268,7 +299,7 @@ pub(crate) fn build_profile_key_map_payload(
             let is_physically_active = active_control_ids.iter().any(|id| id == &ctrl.id);
             InteractiveKeyMapControl {
                 id: ctrl.id.clone(),
-                label: display_label.clone(),
+                label: key_label,
                 sublabel,
                 kind: ctrl.kind,
                 shape: geom.shape,

@@ -194,10 +194,15 @@ fn build_action_config_nodes(
             ));
         }
         ActionKind::OpenFolder { folder_id, name } => {
+            let button_label = if name.trim().is_empty() {
+                "Open Folder in Editor".to_string()
+            } else {
+                format!("Open \"{}\" in Editor", name.trim())
+            };
             nodes.push(SDUINode::Button(
                 ButtonNode::new(
                     pscope(dev_id, prof_id, ctrl_id, &format!("open_folder_editor:{folder_id}")),
-                    format!("Open \"{name}\" in Editor"),
+                    button_label,
                     format!("dev:{dev_id}:prof:{prof_id}:enter_folder:{folder_id}"),
                 )
                 .icon("folder.badge.gearshape")

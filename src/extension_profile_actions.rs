@@ -228,11 +228,10 @@ impl MacroPadState {
         }
         if op == "folder_name" {
             let new_name = value.as_str().unwrap_or("").trim().to_string();
-            if new_name.is_empty() { return SyncMask::NONE; }
             return self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, folders| {
                 if let ActionKind::OpenFolder { folder_id, name } = &mut b.primary_action {
                     *name = new_name.clone();
-                    b.custom_label = Some(new_name.clone());
+                    b.custom_label = (!new_name.is_empty()).then_some(new_name.clone());
                     if let Some(f) = folders.get_mut(folder_id) {
                         f.name = new_name.clone();
                     }

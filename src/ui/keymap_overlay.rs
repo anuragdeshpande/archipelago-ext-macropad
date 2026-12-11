@@ -44,7 +44,8 @@ pub fn build_overlay_spec_json(
         let name = profile
             .folders
             .get(&frame.folder_id)
-            .map(|f| f.name.clone())
+            .map(|f| f.name.trim().to_string())
+            .filter(|s| !s.is_empty())
             .unwrap_or_else(|| frame.folder_id.clone());
         let count = profile
             .folders
