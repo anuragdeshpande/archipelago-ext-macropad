@@ -55,6 +55,10 @@ pub fn streamdeck_spec_for_pid(pid: u16) -> Option<StreamDeckModelSpec> {
 pub fn streamdeck_blueprint_for(spec: StreamDeckModelSpec) -> DeviceDefinition {
     let col_step = 0.86 / (spec.cols.max(1) as f64);
     let row_step = 0.78 / (spec.rows.max(1) as f64);
+    let key_w = (col_step * 0.80).min(0.24);
+    let key_h = (row_step * 0.78).min(0.32);
+    let gap_x_offset = (col_step - key_w) * 0.5;
+    let gap_y_offset = (row_step - key_h) * 0.5;
     let mut controls = Vec::with_capacity(spec.rows * spec.cols);
 
     for row in 0..spec.rows {
@@ -66,10 +70,10 @@ pub fn streamdeck_blueprint_for(spec: StreamDeckModelSpec) -> DeviceDefinition {
                 kind: ControlKind::Button,
                 has_display_lcd: true,
                 geometry: Some(ControlGeometry {
-                    x: 0.07 + (col as f64) * col_step,
-                    y: 0.11 + (row as f64) * row_step,
-                    width: (col_step * 0.80).min(0.24),
-                    height: (row_step * 0.78).min(0.32),
+                    x: 0.07 + (col as f64) * col_step + gap_x_offset,
+                    y: 0.11 + (row as f64) * row_step + gap_y_offset,
+                    width: key_w,
+                    height: key_h,
                     shape: ControlShape::RoundedRect,
                 }),
                 signature: Some(RawSignalSignature {

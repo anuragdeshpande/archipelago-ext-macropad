@@ -609,6 +609,8 @@ fn folder_popover_dedup_sequential_numbering_double_click_and_page_reorder() {
     let payload = &root_node["payload"];
     assert_eq!(payload["navigation_context_key"], "global:root");
     assert!(payload.get("pager").is_none());
+    let ar = payload["aspect_ratio"].as_f64().expect("aspect_ratio");
+    assert!((ar - (118.0 / 84.0)).abs() < 0.01, "expected physical aspect_ratio ~1.4048, got {ar}");
 
     let k6 = payload["controls"].as_array().unwrap().iter().find(|c| c["id"] == "k6").unwrap();
     assert_eq!(k6["label"], "Media");

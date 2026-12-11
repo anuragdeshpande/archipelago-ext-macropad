@@ -371,11 +371,22 @@ pub(crate) fn build_profile_key_map_payload(
         None
     };
 
+    let aspect_ratio = if device.id == "xppen-ack05" {
+        2.1
+    } else {
+        device
+            .physical_width_mm
+            .zip(device.physical_height_mm)
+            .filter(|&(w, h)| w > 0.0 && h > 0.0)
+            .map(|(w, h)| (w / h).clamp(0.6, 3.0))
+            .unwrap_or(1.7)
+    };
+
     InteractiveKeyMapPayload {
         title: Some(device.name.clone()),
         subtitle: folder_breadcrumb_for(profile, folder_stack),
         chassis_style: Some(chassis_style_for(device).into()),
-        aspect_ratio: if device.id == "xppen-ack05" { 2.1 } else { 1.7 },
+        aspect_ratio,
         orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
         show_all_labels,
         appearance_key: Some(format!("macropad_overlay:{}", device.id)),
