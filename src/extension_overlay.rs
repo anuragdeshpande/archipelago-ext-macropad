@@ -22,10 +22,15 @@ impl MacroPadState {
 
     fn build_ring_targets(&self, include_when_disconnected: bool) -> Vec<RingTarget> {
         let attached = self.transports.attached_devices();
-        let mut defs: Vec<DeviceDefinition> = if !attached.is_empty() {
-            attached.iter().map(|d| self.definition_for_attached(d)).collect()
+        let all_defs = self.registry.all_cloned();
+        let configured_attached: Vec<_> = attached
+            .into_iter()
+            .filter(|d| self.is_attached_device_configured(d, &all_defs))
+            .collect();
+        let mut defs: Vec<DeviceDefinition> = if !configured_attached.is_empty() {
+            configured_attached.iter().map(|d| self.definition_for_attached(d)).collect()
         } else if include_when_disconnected {
-            self.registry.all_cloned()
+            all_defs
         } else {
             Vec::new()
         };

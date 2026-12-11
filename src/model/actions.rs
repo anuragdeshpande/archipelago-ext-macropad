@@ -366,6 +366,8 @@ pub struct MacroPadConfig {
     #[serde(default = "default_hold_threshold_ms")]
     pub hold_threshold_ms: u64,
     #[serde(default)]
+    pub show_unconfigured_devices: bool,
+    #[serde(default)]
     pub onboarding_completed: bool,
     #[serde(default)]
     pub virtual_pads: Vec<VirtualPadDefinition>,
@@ -381,6 +383,7 @@ impl Default for MacroPadConfig {
             show_all_labels: true,
             show_live_activity_toasts: true,
             hold_threshold_ms: default_hold_threshold_ms(),
+            show_unconfigured_devices: false,
             onboarding_completed: false,
             virtual_pads: Vec::new(),
             devices: BTreeMap::new(),

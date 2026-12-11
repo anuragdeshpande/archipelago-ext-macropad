@@ -48,6 +48,9 @@ impl DeviceDescriptorRegistry {
     }
 
     pub fn find_by_vid_pid(&self, vendor_id: u16, product_id: u16) -> Option<&DeviceDefinition> {
+        if vendor_id == 0 && product_id == 0 {
+            return None;
+        }
         self.devices
             .values()
             .find(|d| d.vendor_id == vendor_id && d.product_id == product_id)

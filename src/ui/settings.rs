@@ -39,6 +39,7 @@ pub struct SettingsRenderState<'a> {
     pub config: &'a MacroPadConfig,
     pub entries: &'a [DeviceRenderEntry<'a>],
     pub attached_count: usize,
+    pub unconfigured_attached_count: usize,
     pub learning_device: Option<&'a DeviceDefinition>,
     pub learning_phase: &'a LearningPhase,
     pub learned_count: usize,
@@ -71,7 +72,7 @@ pub fn build_settings_pane(state: &SettingsRenderState<'_>) -> SDUINode {
     let perms = [
         ("accessibility", "Dispatches keyboard shortcuts, mouse events, media keys, and system actions to the foreground app."),
         ("input_monitoring", "Reads HID reports and sends LCD updates to USB macropads and HID wireless remotes via Archipelago host."),
-        ("bluetooth", "Connects to paired or advertising Bluetooth LE macropads without a proprietary dongle."),
+        ("bluetooth", "Connects to paired Bluetooth LE macropads without a proprietary dongle."),
     ]
     .into_iter()
     .map(|(k, r)| PermissionItem { kind: k.into(), reason: Some(r.into()) })
@@ -140,6 +141,7 @@ fn build_disconnected_sections(state: &SettingsRenderState<'_>) -> Vec<SDUINode>
             TextNode::new("scan_status_text", status).style(TextStyle::Secondary),
         ));
     }
+    device_children.push(build_show_unconfigured_toggle(state));
 
     let advanced = disclosure(
         "offline_tools_disclosure",
@@ -163,6 +165,27 @@ fn build_disconnected_sections(state: &SettingsRenderState<'_>) -> Vec<SDUINode>
         ]),
         section("offline_tools_section", "Advanced", None, vec![advanced]),
     ]
+}
+
+fn build_show_unconfigured_toggle(state: &SettingsRenderState<'_>) -> SDUINode {
+    let subtitle = if !state.config.show_unconfigured_devices && state.unconfigured_attached_count > 0 {
+        format!(
+            "Show paired USB/Bluetooth devices without a macropad layout ({} hidden).",
+            state.unconfigured_attached_count
+        )
+    } else {
+        "Show paired USB/Bluetooth devices without a macropad layout so you can calibrate them."
+            .into()
+    };
+    toggle(
+        "show_unconfigured_devices_toggle",
+        "Show Unconfigured Paired Devices",
+        Some(&subtitle),
+        Some("eye"),
+        state.config.show_unconfigured_devices,
+        "show_unconfigured_devices",
+        None,
+    )
 }
 
 fn build_add_virtual_pad_disclosure(state: &SettingsRenderState<'_>) -> SDUINode {
@@ -221,11 +244,15 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
             let bat = entry.battery_percent.map(|p| {
                 if entry.is_charging { format!(" · {p}% ⚡") } else { format!(" · {p}%") }
             }).unwrap_or_default();
-            let active_prof_name = active_profile(cfg).map(|p| p.name.as_str()).unwrap_or("Global");
-            let subtitle = format!(
-                "{} · {} · {} profile(s){bat}",
-                entry.transport_label, active_prof_name, cfg.profiles.len()
-            );
+            let subtitle = if !entry.has_blueprint {
+                format!("{} · Paired · Not configured{bat}", entry.transport_label)
+            } else {
+                let active_prof_name = active_profile(cfg).map(|p| p.name.as_str()).unwrap_or("Global");
+                format!(
+                    "{} · {} · {} profile(s){bat}",
+                    entry.transport_label, active_prof_name, cfg.profiles.len()
+                )
+            };
             let badge = if !entry.has_blueprint {
                 "Unmapped"
             } else if cfg.enabled {
@@ -246,7 +273,7 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                 title: display_name.to_string(),
                 subtitle: Some(subtitle),
                 icon: Some(icon.into()),
-                tint_color: cfg.enabled.then(|| "#0DFDCA".into()),
+                tint_color: (entry.has_blueprint && cfg.enabled).then(|| "#0DFDCA".into()),
                 badge_text: Some(badge.into()),
                 destination_title: display_name.to_string(),
                 destination_nodes: build_device_subpanel_nodes(state, entry),
@@ -255,8 +282,9 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
         .collect();
 
     children.push(build_add_virtual_pad_disclosure(state));
+    children.push(build_show_unconfigured_toggle(state));
 
-    if state.attached_count == 0 {
+    if state.attached_count == 0 && !(state.unconfigured_attached_count > 0 && state.config.show_unconfigured_devices) {
         let mut btns = vec![
             btn_item("offline_scan_btn", "Scan for Devices", Some("dot.radiowaves.left.and.right"), "scan_devices", ButtonStyle::Prominent),
         ];
@@ -278,9 +306,9 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
         ));
     }
 
-    let (title, subtitle) = if state.attached_count == 0 && !state.offline_preview {
+    let (title, subtitle) = if state.attached_count == 0 && !(state.unconfigured_attached_count > 0 && state.config.show_unconfigured_devices) && !state.offline_preview {
         ("Virtual Pads", Some("Configure software-only pads or scan to pair physical hardware."))
-    } else if state.attached_count == 0 {
+    } else if state.attached_count == 0 && !(state.unconfigured_attached_count > 0 && state.config.show_unconfigured_devices) {
         ("Devices & Offline Blueprints", Some("Manage virtual pads or configure physical blueprints offline."))
     } else {
         ("Connected Devices & Virtual Pads", Some("All physical and virtual pads run simultaneously. Select a pad to configure profiles and folders."))

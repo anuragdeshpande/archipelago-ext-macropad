@@ -50,6 +50,12 @@ impl MacroPadState {
                     return SyncMask::CONFIG_AND_SURFACES;
                 }
             }
+            "show_unconfigured_devices" => {
+                if let Some(v) = value.as_bool() {
+                    self.config.show_unconfigured_devices = v;
+                    return SyncMask::CONFIG_AND_SURFACES;
+                }
+            }
             "draft_virtual_pad_name" => {
                 if let Some(name) = value.as_str() {
                     self.draft_virtual_pad.0 = name.into();
@@ -188,13 +194,26 @@ impl MacroPadState {
                 ];
                 self.send_transport_commands(&cmds, ctx).await;
                 ctx.send_raw_event("desktop_query_running_apps", json!({ "request_id": "scan-apps" })).await;
-                let attached_len = self.transports.attached_devices().len();
-                self.scan_status = Some(if attached_len == 0 {
-                    "Scanning USB & Bluetooth devices… Ensure Input Monitoring and Bluetooth permissions are granted above.".into()
+                let all_defs = self.registry.all_cloned();
+                let attached = self.transports.attached_devices();
+                let configured_len = attached.iter().filter(|d| self.is_attached_device_configured(d, &all_defs)).count();
+                let unconfigured_len = attached.len().saturating_sub(configured_len);
+                self.scan_status = Some(if configured_len == 0 && unconfigured_len == 0 {
+                    "Scanning USB & paired Bluetooth devices… Ensure Input Monitoring and Bluetooth permissions are granted above.".into()
+                } else if configured_len == 0 && !self.config.show_unconfigured_devices {
+                    format!(
+                        "No configured macropad found · {unconfigured_len} unconfigured paired device(s) hidden."
+                    )
+                } else if configured_len == 0 {
+                    format!("Found {unconfigured_len} unconfigured paired device(s) ready to calibrate.")
+                } else if unconfigured_len > 0 && !self.config.show_unconfigured_devices {
+                    format!(
+                        "Rescanned hardware · {configured_len} configured device(s) connected ({unconfigured_len} unconfigured hidden)."
+                    )
                 } else {
-                    format!("Rescanned hardware · {attached_len} device(s) connected.")
+                    format!("Rescanned hardware · {configured_len} configured device(s) connected.")
                 });
-                self.log_trace("SCAN hardware rescan + BLE scan requested");
+                self.log_trace("SCAN hardware rescan + paired BLE refresh requested");
                 SyncMask::SURFACES
             }
             "refresh_running_apps" => {

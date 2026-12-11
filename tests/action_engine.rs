@@ -711,3 +711,107 @@ fn folder_popover_dedup_sequential_numbering_double_click_and_page_reorder() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn unconfigured_paired_devices_hidden_by_default_and_neutral_when_shown() {
+    use archipelago_macropad::devices::{ELGATO_VENDOR_ID, STREAMDECK_MK2_PID};
+    use archipelago_macropad::extension::MacroPadState;
+    use archipelago_macropad::model::TransportKind;
+    use archipelago_macropad::transport::{HardwareDeviceInfo, HardwareTransportEvent};
+    use serde_json::Value;
+
+    fn find_by_id<'a>(node: &'a Value, target_id: &str) -> Option<&'a Value> {
+        if node.get("id").and_then(Value::as_str) == Some(target_id) {
+            return Some(node);
+        }
+        for key in ["children", "destination_nodes"] {
+            if let Some(arr) = node.get(key).and_then(Value::as_array) {
+                for child in arr {
+                    if let Some(hit) = find_by_id(child, target_id) {
+                        return Some(hit);
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    let dir = std::env::temp_dir().join(format!("macropad-unconfigured-filter-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let mut state = MacroPadState::new(ConfigStore::with_dir(&dir));
+    assert!(!state.config.show_unconfigured_devices);
+
+    // Attach 1 configured macropad (Stream Deck MK.2) and 1 unconfigured paired BLE device (NVIDIA SHIELD Remote).
+    let mk2_info = HardwareDeviceInfo {
+        device_key: "hid-0fd9-0080-1".into(),
+        name: "Stream Deck MK.2".into(),
+        vendor_id: ELGATO_VENDOR_ID,
+        product_id: STREAMDECK_MK2_PID,
+        usage_page: Some(0x0C),
+        usage: Some(0x01),
+        transport: TransportKind::UsbHid,
+        service_uuids: vec![],
+        firmware_version: None,
+    };
+    let shield_info = HardwareDeviceInfo {
+        device_key: "ble-shield-1111".into(),
+        name: "NVIDIA SHIELD Remote".into(),
+        vendor_id: 0,
+        product_id: 0,
+        usage_page: None,
+        usage: None,
+        transport: TransportKind::BluetoothLe,
+        service_uuids: vec!["1812".into()],
+        firmware_version: None,
+    };
+    state.transports.handle_event(&HardwareTransportEvent::DeviceAttached { device: mk2_info });
+    state.transports.handle_event(&HardwareTransportEvent::DeviceAttached { device: shield_info });
+
+    // Default state: unconfigured paired device is hidden from device list & ring targets, and excluded from header count.
+    let settings_default = state.render_settings_json();
+    let header = find_by_id(&settings_default, "macropad_header").expect("header");
+    assert_eq!(header["subtitle"], "Active — 1 connected device(s)");
+    assert!(!settings_default.to_string().contains("NVIDIA SHIELD Remote"));
+    assert!(find_by_id(&settings_default, "device_subpanel:ble-shield-1111").is_none());
+
+    let toggle_default = find_by_id(&settings_default, "show_unconfigured_devices_toggle").expect("toggle");
+    assert_eq!(toggle_default["is_on"], false);
+    assert!(
+        toggle_default["subtitle"]
+            .as_str()
+            .is_some_and(|s| s.contains("1 hidden")),
+        "expected hidden count in subtitle: {toggle_default}"
+    );
+    assert!(
+        !state
+            .ring_targets_snapshot()
+            .iter()
+            .any(|t| t.title.contains("NVIDIA SHIELD")),
+        "unconfigured paired device must not appear in ring targets"
+    );
+
+    // Enable show_unconfigured_devices: unconfigured device appears with neutral styling (no #0DFDCA tint).
+    state.config.show_unconfigured_devices = true;
+    let settings_shown = state.render_settings_json();
+    let shield_row = find_by_id(&settings_shown, "device_subpanel:ble-shield-1111")
+        .expect("NVIDIA SHIELD Remote row when toggle enabled");
+    assert_eq!(shield_row["title"], "NVIDIA SHIELD Remote");
+    assert_eq!(shield_row["badge_text"], "Unmapped");
+    assert!(
+        shield_row["subtitle"]
+            .as_str()
+            .is_some_and(|s| s.contains("Paired · Not configured")),
+        "unexpected unconfigured subtitle: {shield_row}"
+    );
+    assert!(
+        shield_row.get("tint_color").is_none_or(Value::is_null),
+        "unconfigured device must NOT have green accent: {shield_row}"
+    );
+
+    let mk2_row = find_by_id(&settings_shown, "device_subpanel:elgato-streamdeck-mk2")
+        .expect("Stream Deck MK.2 row");
+    assert_eq!(mk2_row["badge_text"], "Active");
+    assert_eq!(mk2_row["tint_color"], "#0DFDCA");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

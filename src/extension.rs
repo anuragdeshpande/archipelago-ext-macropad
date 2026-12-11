@@ -164,6 +164,11 @@ impl MacroPadState {
         }
     }
 
+    /// Returns `true` when an attached device matches a built-in or user-calibrated macropad blueprint.
+    pub fn is_attached_device_configured(&self, dev: &HardwareDeviceInfo, all_defs: &[DeviceDefinition]) -> bool {
+        self.drivers.contains_key(&dev.device_key) || TransportManager::match_definition(dev, all_defs).is_some()
+    }
+
     fn with_render_state<R>(&self, f: impl FnOnce(&SettingsRenderState<'_>) -> R) -> R {
         struct OwnedEntry {
             definition: DeviceDefinition,
@@ -182,27 +187,35 @@ impl MacroPadState {
 
         let raw_attached = self.transports.attached_devices();
         let all_defs = self.registry.all_cloned();
+        let configured_attached_count = raw_attached
+            .iter()
+            .filter(|dev| self.is_attached_device_configured(dev, &all_defs))
+            .count();
+        let unconfigured_attached_count = raw_attached.len().saturating_sub(configured_attached_count);
 
         let mut owned: Vec<OwnedEntry> = if !raw_attached.is_empty() {
             raw_attached
                 .iter()
-                .map(|dev| {
+                .filter_map(|dev| {
+                    let has_blueprint = self.is_attached_device_configured(dev, &all_defs);
+                    if !has_blueprint && !self.config.show_unconfigured_devices {
+                        return None;
+                    }
                     let definition = self.definition_for_attached(dev);
                     let device_config = self.config.device_config(&definition.id).cloned().unwrap_or_else(|| DeviceConfig::clean_for_device(&definition));
                     let (battery_percent, is_charging) = self.transports.battery_for(&dev.device_key).map(|(p, c)| (Some(p), c)).unwrap_or((None, false));
-                    let has_blueprint = TransportManager::match_definition(dev, &all_defs).is_some() || self.drivers.contains_key(&dev.device_key);
                     let drv = self.drivers.get(&dev.device_key);
                     let active_control_ids = drv.map(|d| d.active_control_ids()).unwrap_or_default();
                     let active_dial_direction = drv.and_then(|d| d.active_dial_direction());
                     let dial_rotation_degrees = drv.and_then(|d| d.dial_rotation_degrees());
                     let selected_control_id = self.selected_control_for(&definition);
                     let (draft_profile_name, draft_profile_bundle_id) = self.draft_new_profiles.get(&definition.id).cloned().unwrap_or_default();
-                    OwnedEntry {
+                    Some(OwnedEntry {
                         definition, device_config, transport_label: transport_label(dev.transport),
                         battery_percent, is_charging, has_blueprint, selected_control_id,
                         active_control_ids, active_dial_direction, dial_rotation_degrees,
                         draft_profile_name, draft_profile_bundle_id,
-                    }
+                    })
                 })
                 .collect()
         } else if self.offline_preview {
@@ -278,7 +291,8 @@ impl MacroPadState {
         f(&SettingsRenderState {
             config: &self.config,
             entries: &entries,
-            attached_count: raw_attached.len(),
+            attached_count: configured_attached_count,
+            unconfigured_attached_count,
             learning_device: learn_dev.as_ref(),
             learning_phase: self.learning.phase(),
             learned_count: self.learning.learned_signatures().len(),

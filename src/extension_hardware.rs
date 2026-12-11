@@ -154,7 +154,7 @@ impl MacroPadState {
                     "ATTACH {} ({:04X}:{:04X}) via {:?}",
                     device.name, device.vendor_id, device.product_id, device.transport
                 ));
-                let bp = if let Some(drv) = driver_for_device(&device, &self.registry) {
+                let (bp, is_configured) = if let Some(drv) = driver_for_device(&device, &self.registry) {
                     let bp = drv.blueprint();
                     let dev_cfg = self.config.ensure_device_config(&bp).clone();
                     let allow_init = !device.device_key.starts_with("hid-")
@@ -168,9 +168,13 @@ impl MacroPadState {
                     }
                     self.drivers.insert(device.device_key.clone(), drv);
                     self.engines.entry(device.device_key.clone()).or_insert_with(ActionEngine::new);
-                    bp
+                    (bp, true)
                 } else {
-                    self.definition_for_attached(&device)
+                    self.log_trace(format!(
+                        "ATTACH (unconfigured) {} ({:04X}:{:04X})",
+                        device.name, device.vendor_id, device.product_id
+                    ));
+                    (self.definition_for_attached(&device), false)
                 };
 
                 self.selected_controls
@@ -195,9 +199,11 @@ impl MacroPadState {
                         firmware_version: device.firmware_version,
                     },
                 );
-                self.scan_status = Some(format!("Connected: {}", device.name));
-                if self.config.show_live_activity_toasts {
-                    ctx.update_live_activity(build_connection_live_activity(&device.name, true)).await;
+                if is_configured {
+                    self.scan_status = Some(format!("Connected: {}", device.name));
+                    if self.config.show_live_activity_toasts {
+                        ctx.update_live_activity(build_connection_live_activity(&device.name, true)).await;
+                    }
                 }
                 SyncMask::LCD_AND_SURFACES
             }
@@ -215,6 +221,7 @@ impl MacroPadState {
                 self.low_battery_alerted.remove(&device_key);
                 self.last_lcd_frames.retain(|(k, _), _| k != &device_key);
                 self.log_trace(format!("DETACH {device_key}"));
+                let detached_is_configured = detached_bp_id.is_some();
                 if let Some(bp_id) = detached_bp_id {
                     if self.active_overlay_device_id.as_deref() == Some(bp_id.as_str())
                         && !self.drivers.values().any(|d| d.blueprint().id == bp_id)
@@ -223,11 +230,19 @@ impl MacroPadState {
                         ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
                     }
                 }
-                if self.transports.attached_devices().is_empty() {
-                    self.scan_status = Some(format!("Disconnected: {name}"));
-                }
-                if self.config.show_live_activity_toasts {
-                    ctx.update_live_activity(build_connection_live_activity(&name, false)).await;
+                if detached_is_configured {
+                    let all_defs = self.registry.all_cloned();
+                    if !self
+                        .transports
+                        .attached_devices()
+                        .iter()
+                        .any(|d| self.is_attached_device_configured(d, &all_defs))
+                    {
+                        self.scan_status = Some(format!("Disconnected: {name}"));
+                    }
+                    if self.config.show_live_activity_toasts {
+                        ctx.update_live_activity(build_connection_live_activity(&name, false)).await;
+                    }
                 }
                 SyncMask::SURFACES
             }
