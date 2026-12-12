@@ -1,6 +1,6 @@
 use crate::model::{DeviceDefinition, MacroPadConfig};
+use archipelago_sdk::storage::{resolve_extension_dir, ExtensionStorage};
 use std::fs;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -67,8 +67,9 @@ impl ConfigStore {
     }
 
     pub fn save_config(&self, config: &MacroPadConfig) -> Result<(), StorageError> {
-        let json = serde_json::to_string_pretty(config)?;
-        atomic_write(&self.config_path(), json.as_bytes())
+        ExtensionStorage::<MacroPadConfig>::with_dir(&self.root_dir, "config.json")
+            .and_then(|store| store.save(config))
+            .map_err(|e| StorageError::Validation(e.to_string()))
     }
 
     pub fn export_config_json(&self, config: &MacroPadConfig) -> Result<String, StorageError> {
@@ -94,10 +95,13 @@ impl ConfigStore {
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
             .collect();
-        let path = self.learned_devices_dir().join(format!("{safe_id}.json"));
-        let json = serde_json::to_string_pretty(device)?;
-        atomic_write(&path, json.as_bytes())?;
-        Ok(path)
+        let file_name = format!("{safe_id}.json");
+        let store = ExtensionStorage::<DeviceDefinition>::with_dir(self.learned_devices_dir(), &file_name)
+            .map_err(|e| StorageError::Validation(e.to_string()))?;
+        store
+            .save(device)
+            .map_err(|e| StorageError::Validation(e.to_string()))?;
+        Ok(store.path().to_path_buf())
     }
 
     pub fn load_learned_devices(&self) -> Result<Vec<DeviceDefinition>, StorageError> {
@@ -207,54 +211,6 @@ fn scrub_legacy_switch_layer(bindings_val: Option<&mut serde_json::Value>) {
     }
 }
 
-fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), StorageError> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let tmp_name = format!(
-        ".{}.tmp.{}",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("config"),
-        std::process::id()
-    );
-    let tmp_path = path.with_file_name(tmp_name);
-    {
-        let mut file = fs::File::create(&tmp_path)?;
-        file.write_all(bytes)?;
-        file.sync_all()?;
-    }
-    fs::rename(&tmp_path, path)?;
-    Ok(())
-}
-
 fn default_platform_storage_dir() -> PathBuf {
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(home) = std::env::var("HOME") {
-            return PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join("Archipelago")
-                .join("Extensions")
-                .join(EXTENSION_ID);
-        }
-    }
-    #[cfg(target_os = "windows")]
-    {
-        if let Ok(appdata) = std::env::var("APPDATA") {
-            return PathBuf::from(appdata)
-                .join("Archipelago")
-                .join("Extensions")
-                .join(EXTENSION_ID);
-        }
-    }
-    if let Ok(home) = std::env::var("HOME") {
-        return PathBuf::from(home)
-            .join(".config")
-            .join("archipelago")
-            .join("extensions")
-            .join(EXTENSION_ID);
-    }
-    PathBuf::from(".archipelago-macropad")
+    resolve_extension_dir(EXTENSION_ID).unwrap_or_else(|_| PathBuf::from(".archipelago-macropad"))
 }

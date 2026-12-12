@@ -275,6 +275,8 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                 icon: Some(icon.into()),
                 tint_color: (entry.has_blueprint && cfg.enabled).then(|| "#0DFDCA".into()),
                 badge_text: Some(badge.into()),
+                badge_icon: None,
+                badge_tone: None,
                 destination_title: display_name.to_string(),
                 destination_nodes: build_device_subpanel_nodes(state, entry),
             })
@@ -326,6 +328,8 @@ fn build_preferences_section(state: &SettingsRenderState<'_>) -> SDUINode {
             icon: Some("plus.magnifyingglass".into()),
             tint_color: None,
             badge_text: None,
+            badge_icon: None,
+            badge_tone: None,
             destination_title: "Teach Unknown Device".into(),
             destination_nodes: build_calibration_nodes(state, None),
         }),

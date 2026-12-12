@@ -86,6 +86,7 @@ pub fn text_input(id: &str, label: &str, text: &str, placeholder: Option<&str>, 
         min_lines: if multiline { 4 } else { 1 },
         action_id: action_id.into(),
         trigger_on_change,
+        is_secure: false,
         is_disabled: false,
     })
 }

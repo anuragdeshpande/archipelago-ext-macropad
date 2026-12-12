@@ -174,6 +174,8 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
                 icon: Some(if profile.app_identifier.is_some() { "app.badge" } else { "globe" }.into()),
                 tint_color: is_active.then(|| "#0DFDCA".into()),
                 badge_text: is_active.then(|| "Active".into()),
+                badge_icon: None,
+                badge_tone: None,
                 destination_title: format!("{display_name} · {}", profile.name),
                 destination_nodes: build_profile_subpanel_nodes(dev, profile, &folder_stack, folder_notice, is_active),
             })
@@ -198,6 +200,8 @@ pub fn build_device_subpanel_nodes(state: &SettingsRenderState<'_>, entry: &Devi
             icon: Some("waveform.path.ecg".into()),
             tint_color: None,
             badge_text: None,
+            badge_icon: None,
+            badge_tone: None,
             destination_title: format!("Calibrate · {}", dev.name),
             destination_nodes: build_calibration_nodes(state, Some(dev)),
         }));

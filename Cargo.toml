@@ -10,7 +10,7 @@ name = "archipelago-macropad"
 path = "src/main.rs"
 
 [dependencies]
-archipelago-sdk = { version = "0.2.5", registry = "archipelago" }
+archipelago-sdk = { version = "0.2.8", registry = "archipelago" }
 async-trait = "0.1"
 jpeg-encoder = "0.6"
 serde = { version = "1.0", features = ["derive"] }
@@ -21,3 +21,7 @@ tokio = { version = "1.43", features = ["full"] }
 [profile.release]
 overflow-checks = true
 panic = "unwind"
+
+# Temporary local pre-publish override for archipelago-sdk 0.2.8 (#295).
+[patch.archipelago]
+archipelago-sdk = { path = "../archipelago-universal/crates/archipelago-sdk" }
