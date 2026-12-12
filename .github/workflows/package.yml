@@ -194,12 +194,20 @@ jobs:
     runs-on: [self-hosted, macOS, ARM64]
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
       - name: Download Store package artifacts
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: archipelago-store-package-${{ needs.build-and-package.outputs.ext_slug }}-${{ needs.build-and-package.outputs.ext_version }}
           path: dist
+
+      - name: Attest build provenance (public repos)
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+        with:
+          subject-path: 'dist/*.tar.gz'
 
       - name: Publish GitHub Release
         env:
