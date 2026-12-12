@@ -9,15 +9,25 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-and-package:
     name: Build & Package macOS Store Artifact
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
+    outputs:
+      ext_name: ${{ steps.manifest.outputs.name }}
+      ext_version: ${{ steps.manifest.outputs.version }}
+      ext_slug: ${{ steps.manifest.outputs.slug }}
+      archive: ${{ steps.pkg.outputs.archive }}
+      sha256: ${{ steps.pkg.outputs.sha256 }}
+      size_bytes: ${{ steps.pkg.outputs.size_bytes }}
+      target_repo: ${{ steps.pkg.outputs.target_repo }}
+      release_tag: ${{ steps.pkg.outputs.release_tag }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Read extension-manifest.json & validate schema
         id: manifest
@@ -54,7 +64,7 @@ jobs:
 
       - name: Setup Rust toolchain
         if: steps.runtime.outputs.kind == 'rust'
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
@@ -69,7 +79,7 @@ jobs:
 
       - name: Cache Cargo dependencies
         if: steps.runtime.outputs.kind == 'rust'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
         with:
           path: |
             ~/.cargo/registry
@@ -83,14 +93,14 @@ jobs:
         if: steps.runtime.outputs.kind == 'rust'
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo test --verbose
+          cargo test --verbose --locked
 
       - name: Build Rust universal macOS binary
         if: steps.runtime.outputs.kind == 'rust'
         run: |
           export PATH="$HOME/.cargo/bin:$PATH"
-          cargo build --release --target aarch64-apple-darwin
-          cargo build --release --target x86_64-apple-darwin
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
           mkdir -p dist/stage
           EXEC="${{ steps.manifest.outputs.executable }}"
           lipo -create \
@@ -169,7 +179,7 @@ jobs:
           cat dist/store-release-metadata.json
 
       - name: Upload Store package artifacts
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: archipelago-store-package-${{ steps.manifest.outputs.slug }}-${{ steps.manifest.outputs.version }}
           path: |
@@ -177,16 +187,29 @@ jobs:
             dist/*.tar.gz.sha256
             dist/store-release-metadata.json
 
-      - name: Publish GitHub Release on tag
-        if: startsWith(github.ref, 'refs/tags/v')
+  publish-release:
+    name: Publish GitHub Release on tag
+    needs: build-and-package
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: [self-hosted, macOS, ARM64]
+    permissions:
+      contents: write
+    steps:
+      - name: Download Store package artifacts
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: archipelago-store-package-${{ needs.build-and-package.outputs.ext_slug }}-${{ needs.build-and-package.outputs.ext_version }}
+          path: dist
+
+      - name: Publish GitHub Release
         env:
-          TARGET_REPO: ${{ steps.pkg.outputs.target_repo }}
-          RELEASE_TAG: ${{ steps.pkg.outputs.release_tag }}
-          EXT_NAME: ${{ steps.manifest.outputs.name }}
-          EXT_VERSION: ${{ steps.manifest.outputs.version }}
-          ARCHIVE: ${{ steps.pkg.outputs.archive }}
-          SHA256: ${{ steps.pkg.outputs.sha256 }}
-          SIZE_BYTES: ${{ steps.pkg.outputs.size_bytes }}
+          TARGET_REPO: ${{ needs.build-and-package.outputs.target_repo }}
+          RELEASE_TAG: ${{ needs.build-and-package.outputs.release_tag }}
+          EXT_NAME: ${{ needs.build-and-package.outputs.ext_name }}
+          EXT_VERSION: ${{ needs.build-and-package.outputs.ext_version }}
+          ARCHIVE: ${{ needs.build-and-package.outputs.archive }}
+          SHA256: ${{ needs.build-and-package.outputs.sha256 }}
+          SIZE_BYTES: ${{ needs.build-and-package.outputs.size_bytes }}
           ARTIFACT_RELEASE_TOKEN: ${{ secrets.ARTIFACT_RELEASE_TOKEN }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
