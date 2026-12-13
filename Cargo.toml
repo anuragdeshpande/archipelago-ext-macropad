@@ -1,6 +1,6 @@
 [package]
 name = "archipelago-macropad"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "AGPL-3.0-or-later"
 publish = false
@@ -22,6 +22,3 @@ tokio = { version = "1.43", features = ["full"] }
 overflow-checks = true
 panic = "unwind"
 
-# Temporary local pre-publish override for archipelago-sdk 0.2.8 (#295).
-[patch.archipelago]
-archipelago-sdk = { path = "../archipelago-universal/crates/archipelago-sdk" }
