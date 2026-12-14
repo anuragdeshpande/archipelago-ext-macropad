@@ -7,7 +7,7 @@ use crate::extension_profile_actions::{parse_ctrl_scope, parse_profile_scope};
 use crate::extension_ui_actions::parse_device_action;
 use crate::learning::LearningSession;
 use crate::model::{
-    default_dock_widget_catalog, DeviceConfig, DeviceDefinition, DeviceTelemetry,
+    default_dock_widget_catalog, DeviceDefinition, DeviceTelemetry,
     DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot, MacroPadConfig, TransportKind,
 };
 use crate::storage::ConfigStore;
@@ -65,6 +65,7 @@ pub struct MacroPadState {
     pub diagnostics_logs: Vec<String>,
     pub exported_json_preview: Option<String>,
     pub low_battery_alerted: HashSet<String>,
+    pub(crate) last_battery_poll_ms: HashMap<String, u64>,
     pub dock_widget_catalog: Vec<DockWidgetKeyDescriptor>,
     pub dock_widget_previews: HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
     pub custom_icon_tiles: HashMap<String, Vec<u8>>,
@@ -103,6 +104,7 @@ impl MacroPadState {
             diagnostics_logs: Vec::new(),
             exported_json_preview: None,
             low_battery_alerted: HashSet::new(),
+            last_battery_poll_ms: HashMap::new(),
             dock_widget_catalog: default_dock_widget_catalog(),
             dock_widget_previews: HashMap::new(),
             custom_icon_tiles: HashMap::new(),

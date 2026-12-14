@@ -64,6 +64,11 @@ impl TransportManager {
         self.last_battery_by_key.get(device_key).copied()
     }
 
+    pub fn set_battery(&mut self, device_key: &str, percent: u8, is_charging: bool) {
+        self.last_battery_by_key
+            .insert(device_key.to_string(), (percent.min(100), is_charging));
+    }
+
     /// Inserts or upgrades an attached physical device, deduplicating multi-collection HID/BLE entries.
     pub fn attach_or_replace(&mut self, device: &HardwareDeviceInfo) -> AttachOutcome {
         let norm_name = normalize_ble_name(&device.name);
@@ -83,6 +88,11 @@ impl TransportManager {
                 }
             }
             self.attached.remove(&existing_key);
+            if !self.last_battery_by_key.contains_key(&device.device_key) {
+                if let Some(bat) = self.last_battery_by_key.get(&existing_key).copied() {
+                    self.last_battery_by_key.insert(device.device_key.clone(), bat);
+                }
+            }
             if self.active_device_key.as_deref() == Some(existing_key.as_str()) {
                 self.active_device_key = Some(device.device_key.clone());
             }

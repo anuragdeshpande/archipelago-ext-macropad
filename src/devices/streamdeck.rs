@@ -69,6 +69,7 @@ pub fn streamdeck_blueprint_for(spec: StreamDeckModelSpec) -> DeviceDefinition {
                 label: format!("Key {}", idx + 1),
                 kind: ControlKind::Button,
                 has_display_lcd: true,
+                has_tactile_dot: false,
                 geometry: Some(ControlGeometry {
                     x: 0.07 + (col as f64) * col_step + gap_x_offset,
                     y: 0.11 + (row as f64) * row_step + gap_y_offset,

@@ -1,11 +1,121 @@
 use crate::engine::FolderFrame;
 use crate::model::{
-    ActionKind, AppProfile, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
+    ActionKind, AppProfile, ControlKind, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
     DockWidgetKeyTileSnapshot,
 };
-use crate::ui::keymap::build_profile_key_map_payload;
+use crate::ui::keymap::{
+    build_profile_key_map_payload, chassis_style_for, default_geometry, InteractiveKeyMapControl,
+    InteractiveKeyMapPayload,
+};
 use serde_json::Value;
 use std::collections::HashMap;
+
+/// Attaches optional live battery telemetry onto an `interactive_key_map` node or `set_keymap_overlay` payload.
+pub fn attach_battery_telemetry(value: &mut Value, battery: Option<(u8, bool)>) {
+    let Some((percent, charging)) = battery else {
+        return;
+    };
+    let clamped = percent.min(100);
+    if let Some(obj) = value.as_object_mut() {
+        if obj.contains_key("key_map") {
+            obj.insert("battery_percent".into(), Value::from(clamped));
+            obj.insert("is_charging".into(), Value::Bool(charging));
+            if let Some(km) = obj.get_mut("key_map") {
+                attach_battery_telemetry(km, Some((clamped, charging)));
+            }
+            return;
+        }
+        if let Some(payload) = obj.get_mut("payload") {
+            attach_battery_telemetry(payload, Some((clamped, charging)));
+            return;
+        }
+        obj.insert("battery_percent".into(), Value::from(clamped));
+        obj.insert("is_charging".into(), Value::Bool(charging));
+    }
+}
+
+/// Builds a live 3D visual model for Calibration showing physical key depression & verification progress.
+pub fn build_calibration_key_map_node(
+    device: &DeviceDefinition,
+    orientation_degrees: u16,
+    active_control_ids: &[String],
+    active_dial_direction: Option<&str>,
+    dial_rotation_degrees: Option<f64>,
+    prompted_control_id: Option<&str>,
+    verified_control_ids: &[String],
+) -> Value {
+    let controls: Vec<InteractiveKeyMapControl> = device
+        .controls
+        .iter()
+        .enumerate()
+        .map(|(idx, ctrl)| {
+            let geom = ctrl.geometry.clone().unwrap_or_else(|| default_geometry(idx, ctrl.kind));
+            let is_verified = verified_control_ids.iter().any(|id| id == &ctrl.id);
+            let is_prompted = prompted_control_id == Some(ctrl.id.as_str());
+            InteractiveKeyMapControl {
+                id: ctrl.id.clone(),
+                label: ctrl.label.clone(),
+                sublabel: if is_verified { Some("✓".into()) } else if is_prompted { Some("Press".into()) } else { None },
+                kind: ctrl.kind,
+                shape: geom.shape,
+                x: geom.x,
+                y: geom.y,
+                width: geom.width,
+                height: geom.height,
+                is_selected: is_prompted || is_verified,
+                is_active: active_control_ids.iter().any(|id| id == &ctrl.id),
+                badge: ctrl.has_display_lcd.then(|| "LCD".into()),
+                action_id: None,
+                icon_name: is_verified.then(|| "checkmark.circle.fill".into()),
+                is_folder: false,
+                has_tactile_dot: ctrl.has_tactile_dot,
+                popover_clear_action_id: None,
+                popover_clear_tooltip: None,
+                double_click_action_id: None,
+                active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
+                    .then(|| active_dial_direction.map(str::to_string))
+                    .flatten(),
+                rotation_degrees: (ctrl.kind == ControlKind::RotaryEncoder)
+                    .then_some(dial_rotation_degrees)
+                    .flatten(),
+                popover_title: None,
+                popover_tabs: None,
+                preview_rgb_b64: None,
+                preview_size_px: None,
+            }
+        })
+        .collect();
+
+    let payload = InteractiveKeyMapPayload {
+        title: Some(format!("{} · Live Test", device.name)),
+        subtitle: Some(if prompted_control_id.is_some() {
+            "Press or rotate highlighted control".into()
+        } else {
+            "Press any physical control to watch it react".into()
+        }),
+        chassis_style: Some(chassis_style_for(device).into()),
+        aspect_ratio: device
+            .physical_width_mm
+            .zip(device.physical_height_mm)
+            .filter(|&(w, h)| w > 0.0 && h > 0.0)
+            .map(|(w, h)| (w / h).clamp(0.6, 3.0))
+            .unwrap_or_else(|| if device.id == "xppen-ack05" { 1.81 } else { 1.7 }),
+        orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
+        show_all_labels: true,
+        appearance_key: Some(format!("macropad_overlay:{}", device.id)),
+        navigation_context_key: None,
+        pager: None,
+        battery_percent: None,
+        is_charging: None,
+        controls,
+    };
+
+    serde_json::json!({
+        "type": "interactive_key_map",
+        "id": format!("macropad_calibration_keymap:{}", device.id),
+        "payload": payload
+    })
+}
 
 /// Builds the generic `set_keymap_overlay` payload exposing any device layout as a live interactive screen surface.
 pub fn build_overlay_spec_json(

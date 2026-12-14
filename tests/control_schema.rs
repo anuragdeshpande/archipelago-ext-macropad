@@ -98,6 +98,7 @@ fn normalizer_handles_chords_value_buttons_encoders_and_touch() {
                 label: "B1".to_string(),
                 kind: ControlKind::Button,
                 has_display_lcd: false,
+                has_tactile_dot: false,
                 geometry: None,
                 signature: Some(RawSignalSignature {
                     report_id: 0x01,
@@ -112,6 +113,7 @@ fn normalizer_handles_chords_value_buttons_encoders_and_touch() {
                 label: "B2".to_string(),
                 kind: ControlKind::Button,
                 has_display_lcd: false,
+                has_tactile_dot: false,
                 geometry: None,
                 signature: Some(RawSignalSignature {
                     report_id: 0x01,
@@ -126,6 +128,7 @@ fn normalizer_handles_chords_value_buttons_encoders_and_touch() {
                 label: "Value Key".to_string(),
                 kind: ControlKind::Button,
                 has_display_lcd: false,
+                has_tactile_dot: false,
                 geometry: None,
                 signature: Some(RawSignalSignature {
                     report_id: 0x01,
@@ -140,6 +143,7 @@ fn normalizer_handles_chords_value_buttons_encoders_and_touch() {
                 label: "Dial".to_string(),
                 kind: ControlKind::RotaryEncoder,
                 has_display_lcd: false,
+                has_tactile_dot: false,
                 geometry: None,
                 signature: Some(RawSignalSignature {
                     report_id: 0x01,
@@ -154,6 +158,7 @@ fn normalizer_handles_chords_value_buttons_encoders_and_touch() {
                 label: "Touch Strip".to_string(),
                 kind: ControlKind::TouchSurface,
                 has_display_lcd: false,
+                has_tactile_dot: false,
                 geometry: None,
                 signature: Some(RawSignalSignature {
                     report_id: 0x01,

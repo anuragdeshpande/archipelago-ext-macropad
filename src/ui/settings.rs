@@ -7,8 +7,8 @@ use crate::model::{
 use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
-    build_calibration_key_map_node, build_device_appearance_node, build_profile_key_map_node,
-    inject_interactive_key_maps,
+    attach_battery_telemetry, build_calibration_key_map_node, build_device_appearance_node,
+    build_profile_key_map_node, inject_interactive_key_maps,
 };
 use crate::ui::onboarding::{build_calibration_nodes, OnboardingState};
 use archipelago_sdk::sdui::{
@@ -227,6 +227,19 @@ fn build_add_virtual_pad_disclosure(state: &SettingsRenderState<'_>) -> SDUINode
     )
 }
 
+fn battery_sf_symbol(percent: u8, is_charging: bool) -> &'static str {
+    if is_charging {
+        return "battery.100.bolt";
+    }
+    match percent {
+        88..=100 => "battery.100",
+        63..=87 => "battery.75",
+        38..=62 => "battery.50",
+        13..=37 => "battery.25",
+        _ => "battery.0",
+    }
+}
+
 fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
     let mut children: Vec<SDUINode> = state
         .entries
@@ -242,7 +255,7 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                 "keyboard"
             };
             let bat = entry.battery_percent.map(|p| {
-                if entry.is_charging { format!(" · {p}% ⚡") } else { format!(" · {p}%") }
+                if entry.is_charging { format!(" · {p}% Charging") } else { format!(" · {p}%") }
             }).unwrap_or_default();
             let subtitle = if !entry.has_blueprint {
                 format!("{} · Paired · Not configured{bat}", entry.transport_label)
@@ -253,12 +266,21 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                     entry.transport_label, active_prof_name, cfg.profiles.len()
                 )
             };
-            let badge = if !entry.has_blueprint {
-                "Unmapped"
-            } else if cfg.enabled {
-                "Active"
+            let (badge_text, badge_icon, badge_tone) = if !entry.has_blueprint {
+                ("Unmapped".to_string(), None, None)
+            } else if !cfg.enabled {
+                ("Paused".to_string(), None, None)
+            } else if let Some(p) = entry.battery_percent {
+                let tone = if entry.is_charging {
+                    Some(Tone::Success)
+                } else if p <= 20 {
+                    Some(Tone::Warning)
+                } else {
+                    None
+                };
+                (format!("{p}%"), Some(battery_sf_symbol(p, entry.is_charging).to_string()), tone)
             } else {
-                "Paused"
+                ("Active".to_string(), None, None)
             };
 
             let display_name = cfg
@@ -274,9 +296,9 @@ fn build_devices_list_section(state: &SettingsRenderState<'_>) -> SDUINode {
                 subtitle: Some(subtitle),
                 icon: Some(icon.into()),
                 tint_color: (entry.has_blueprint && cfg.enabled).then(|| "#0DFDCA".into()),
-                badge_text: Some(badge.into()),
-                badge_icon: None,
-                badge_tone: None,
+                badge_text: Some(badge_text),
+                badge_icon,
+                badge_tone,
                 destination_title: display_name.to_string(),
                 destination_nodes: build_device_subpanel_nodes(state, entry),
             })
@@ -410,7 +432,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
             appearance_nodes.insert(entry.definition.id.clone(), build_device_appearance_node(entry.definition));
             for profile in &entry.device_config.profiles {
                 let fstack = state.folder_stack_for(&entry.definition.id, &profile.id);
-                let key_map = build_profile_key_map_node(
+                let mut key_map = build_profile_key_map_node(
                     entry.definition,
                     profile,
                     &fstack,
@@ -424,6 +446,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
                     state.dock_catalog,
                     state.dock_previews,
                 );
+                attach_battery_telemetry(&mut key_map, entry.battery_percent.map(|p| (p, entry.is_charging)));
                 maps.insert(format!("{}:{}", entry.definition.id, profile.id), key_map);
             }
         }

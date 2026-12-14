@@ -5,8 +5,8 @@ use crate::model::{
 };
 use crate::ui::inspector::build_control_popover_tabs;
 pub use crate::ui::keymap_overlay::{
-    build_device_appearance_node, build_overlay_spec_json, inject_interactive_key_maps,
-    short_action_label,
+    attach_battery_telemetry, build_calibration_key_map_node, build_device_appearance_node,
+    build_overlay_spec_json, inject_interactive_key_maps, short_action_label,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -43,6 +43,8 @@ pub struct InteractiveKeyMapControl {
     pub icon_name: Option<String>,
     #[serde(default)]
     pub is_folder: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_tactile_dot: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub popover_clear_action_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -95,10 +97,14 @@ pub struct InteractiveKeyMapPayload {
     pub navigation_context_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pager: Option<InteractiveKeyMapPager>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub battery_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_charging: Option<bool>,
     pub controls: Vec<InteractiveKeyMapControl>,
 }
 
-fn chassis_style_for(device: &DeviceDefinition) -> &'static str {
+pub(crate) fn chassis_style_for(device: &DeviceDefinition) -> &'static str {
     if device.controls.iter().any(|c| c.has_display_lcd) {
         "lcd_deck"
     } else if device.id == "xppen-ack05" {
@@ -108,7 +114,7 @@ fn chassis_style_for(device: &DeviceDefinition) -> &'static str {
     }
 }
 
-fn default_geometry(idx: usize, kind: ControlKind) -> crate::model::ControlGeometry {
+pub(crate) fn default_geometry(idx: usize, kind: ControlKind) -> crate::model::ControlGeometry {
     crate::model::ControlGeometry {
         x: 0.08 + (idx % 5) as f64 * 0.18,
         y: 0.12 + (idx / 5) as f64 * 0.28,
@@ -314,6 +320,7 @@ pub(crate) fn build_profile_key_map_payload(
                 action_id: Some(format!("{action_prefix}:{}", ctrl.id)),
                 icon_name,
                 is_folder,
+                has_tactile_dot: ctrl.has_tactile_dot,
                 popover_clear_action_id,
                 popover_clear_tooltip,
                 double_click_action_id,
@@ -371,16 +378,12 @@ pub(crate) fn build_profile_key_map_payload(
         None
     };
 
-    let aspect_ratio = if device.id == "xppen-ack05" {
-        2.1
-    } else {
-        device
-            .physical_width_mm
-            .zip(device.physical_height_mm)
-            .filter(|&(w, h)| w > 0.0 && h > 0.0)
-            .map(|(w, h)| (w / h).clamp(0.6, 3.0))
-            .unwrap_or(1.7)
-    };
+    let aspect_ratio = device
+        .physical_width_mm
+        .zip(device.physical_height_mm)
+        .filter(|&(w, h)| w > 0.0 && h > 0.0)
+        .map(|(w, h)| (w / h).clamp(0.6, 3.0))
+        .unwrap_or_else(|| if device.id == "xppen-ack05" { 1.81 } else { 1.7 });
 
     InteractiveKeyMapPayload {
         title: Some(device.name.clone()),
@@ -392,6 +395,8 @@ pub(crate) fn build_profile_key_map_payload(
         appearance_key: Some(format!("macropad_overlay:{}", device.id)),
         navigation_context_key: Some(nav_context),
         pager,
+        battery_percent: None,
+        is_charging: None,
         controls,
     }
 }
@@ -420,81 +425,6 @@ pub fn build_profile_key_map_node(
     serde_json::json!({
         "type": "interactive_key_map",
         "id": format!("macropad_interactive_key_map:{}:{}", device.id, profile.id),
-        "payload": payload
-    })
-}
-
-/// Builds a live 3D visual model for Calibration showing physical key depression & verification progress.
-pub fn build_calibration_key_map_node(
-    device: &DeviceDefinition,
-    orientation_degrees: u16,
-    active_control_ids: &[String],
-    active_dial_direction: Option<&str>,
-    dial_rotation_degrees: Option<f64>,
-    prompted_control_id: Option<&str>,
-    verified_control_ids: &[String],
-) -> Value {
-    let controls: Vec<InteractiveKeyMapControl> = device
-        .controls
-        .iter()
-        .enumerate()
-        .map(|(idx, ctrl)| {
-            let geom = ctrl.geometry.clone().unwrap_or_else(|| default_geometry(idx, ctrl.kind));
-            let is_verified = verified_control_ids.iter().any(|id| id == &ctrl.id);
-            let is_prompted = prompted_control_id == Some(ctrl.id.as_str());
-            InteractiveKeyMapControl {
-                id: ctrl.id.clone(),
-                label: ctrl.label.clone(),
-                sublabel: if is_verified { Some("✓".into()) } else if is_prompted { Some("Press".into()) } else { None },
-                kind: ctrl.kind,
-                shape: geom.shape,
-                x: geom.x,
-                y: geom.y,
-                width: geom.width,
-                height: geom.height,
-                is_selected: is_prompted || is_verified,
-                is_active: active_control_ids.iter().any(|id| id == &ctrl.id),
-                badge: ctrl.has_display_lcd.then(|| "LCD".into()),
-                action_id: None,
-                icon_name: is_verified.then(|| "checkmark.circle.fill".into()),
-                is_folder: false,
-                popover_clear_action_id: None,
-                popover_clear_tooltip: None,
-                double_click_action_id: None,
-                active_direction: (ctrl.kind == ControlKind::RotaryEncoder)
-                    .then(|| active_dial_direction.map(str::to_string))
-                    .flatten(),
-                rotation_degrees: (ctrl.kind == ControlKind::RotaryEncoder)
-                    .then_some(dial_rotation_degrees)
-                    .flatten(),
-                popover_title: None,
-                popover_tabs: None,
-                preview_rgb_b64: None,
-                preview_size_px: None,
-            }
-        })
-        .collect();
-
-    let payload = InteractiveKeyMapPayload {
-        title: Some(format!("{} · Live Test", device.name)),
-        subtitle: Some(if prompted_control_id.is_some() {
-            "Press or rotate highlighted control".into()
-        } else {
-            "Press any physical control to watch it react".into()
-        }),
-        chassis_style: Some(chassis_style_for(device).into()),
-        aspect_ratio: if device.id == "xppen-ack05" { 2.1 } else { 1.7 },
-        orientation_degrees: if device.supports_orientations { orientation_degrees } else { 0 },
-        show_all_labels: true,
-        appearance_key: Some(format!("macropad_overlay:{}", device.id)),
-        navigation_context_key: None,
-        pager: None,
-        controls,
-    };
-
-    serde_json::json!({
-        "type": "interactive_key_map",
-        "id": format!("macropad_calibration_keymap:{}", device.id),
         "payload": payload
     })
 }

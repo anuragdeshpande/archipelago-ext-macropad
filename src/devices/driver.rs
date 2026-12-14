@@ -28,6 +28,15 @@ pub trait DeviceDriver: Send + Sync {
         Vec::new()
     }
 
+    /// Periodic query commands to refresh hardware telemetry (such as vendor battery reports).
+    fn battery_poll_commands(
+        &self,
+        _device_key: &str,
+        _transport: TransportKind,
+    ) -> Vec<HardwareTransportCommand> {
+        Vec::new()
+    }
+
     /// Decodes a raw packet from the device into normalized events and optional battery telemetry.
     fn decode_report(&mut self, report_id: u8, payload: &[u8]) -> DriverDecodeOutput;
 

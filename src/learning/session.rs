@@ -237,6 +237,7 @@ impl LearningSession {
                 label: self.learned_labels.get(cid).cloned().unwrap_or_else(|| cid.clone()),
                 kind: self.learned_kinds.get(cid).copied().unwrap_or(ControlKind::Button),
                 has_display_lcd: false,
+                has_tactile_dot: false,
                 geometry: None,
                 signature: Some(sig.clone()),
             })

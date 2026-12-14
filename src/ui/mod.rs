@@ -9,8 +9,8 @@ pub mod settings;
 pub mod surfaces;
 
 pub use keymap::{
-    build_calibration_key_map_node, build_overlay_spec_json, build_profile_key_map_node,
-    short_action_label,
+    attach_battery_telemetry, build_calibration_key_map_node, build_overlay_spec_json,
+    build_profile_key_map_node, short_action_label,
 };
 pub use onboarding::OnboardingState;
 pub use settings::{

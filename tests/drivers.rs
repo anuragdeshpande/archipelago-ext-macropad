@@ -16,7 +16,7 @@ fn has_jpeg_marker(bytes: &[u8], marker: u8) -> bool {
 fn ack05_driver_emits_init_decodes_all_12_controls_and_passes_learn_mode_zero_gaps() {
     let mut drv = Ack05Driver::new();
     let usb_cmds = drv.init_commands("dev-usb", TransportKind::UsbWirelessDongle);
-    assert_eq!(usb_cmds.len(), 2);
+    assert_eq!(usb_cmds.len(), 3);
     assert!(matches!(
         &usb_cmds[0],
         HardwareTransportCommand::SendHidOutputReport { report_id: 0x02, payload, .. }
@@ -27,14 +27,32 @@ fn ack05_driver_emits_init_decodes_all_12_controls_and_passes_learn_mode_zero_ga
         HardwareTransportCommand::SendHidOutputReport { report_id: 0x02, payload, .. }
         if payload[1] == 0xB4 && payload[2] == 0x01
     ));
+    assert!(matches!(
+        &usb_cmds[2],
+        HardwareTransportCommand::SendHidOutputReport { report_id: 0x02, payload, .. }
+        if payload[1] == 0xB8 && payload[2] == 0x04
+    ));
 
     let ble_cmds = drv.init_commands("ble-1234", TransportKind::BluetoothLe);
-    assert_eq!(ble_cmds.len(), 2);
+    assert_eq!(ble_cmds.len(), 3);
     assert!(matches!(&ble_cmds[0], HardwareTransportCommand::ConnectBleDevice { .. }));
     assert!(matches!(
         &ble_cmds[1],
         HardwareTransportCommand::WriteBleCharacteristic { service_uuid, characteristic_uuid, payload, with_response: false, .. }
         if service_uuid == "FFE0" && characteristic_uuid == "0001" && payload[..3] == [0x02, 0xB0, 0x04]
+    ));
+    assert!(matches!(
+        &ble_cmds[2],
+        HardwareTransportCommand::WriteBleCharacteristic { service_uuid, characteristic_uuid, payload, with_response: false, .. }
+        if service_uuid == "FFE0" && characteristic_uuid == "0001" && payload[..3] == [0x02, 0xB8, 0x04]
+    ));
+
+    let poll_cmds = drv.battery_poll_commands("ble-1234", TransportKind::BluetoothLe);
+    assert_eq!(poll_cmds.len(), 1);
+    assert!(matches!(
+        &poll_cmds[0],
+        HardwareTransportCommand::WriteBleCharacteristic { service_uuid, characteristic_uuid, payload, with_response: false, .. }
+        if service_uuid == "FFE0" && characteristic_uuid == "0001" && payload[..3] == [0x02, 0xB8, 0x04]
     ));
 
     for idx in 0..11 {
@@ -62,9 +80,27 @@ fn ack05_driver_emits_init_decodes_all_12_controls_and_passes_learn_mode_zero_ga
     assert_eq!(ccw_ff.events, vec![NormalizedInputEvent::EncoderTick { control_id: "d1".into(), delta: -1 }]);
     assert_eq!(drv.dial_rotation_degrees(), Some(0.0));
 
+    // Real ACK05 vendor 0xF2 format: [0x02, 0xF2, 0x01, percent, charging, ...]
+    let bat_real = drv.decode_report(0x02, &[0x02, 0xF2, 0x01, 78, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(bat_real.battery_percent, Some(78));
+    assert_eq!(bat_real.is_charging, Some(true));
+
+    let bat_low = drv.decode_report(0x02, &[0x02, 0xF2, 0x01, 1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(bat_low.battery_percent, Some(1));
+    assert_eq!(bat_low.is_charging, Some(false));
+
     let bat = drv.decode_report(0x02, &[0x02, 0xF2, 85, 1, 0]);
     assert_eq!(bat.battery_percent, Some(85));
     assert_eq!(bat.is_charging, Some(true));
+
+    // Verify authentic ACK05 blueprint tactile dot & asymmetric keypad spans
+    let ack_bp = ack05_blueprint();
+    assert!(ack_bp.controls.iter().find(|c| c.id == "k5").is_some_and(|c| c.has_tactile_dot));
+    assert!(!ack_bp.controls.iter().find(|c| c.id == "k1").is_some_and(|c| c.has_tactile_dot));
+    let k7 = ack_bp.controls.iter().find(|c| c.id == "k7").and_then(|c| c.geometry.as_ref()).unwrap();
+    let k9 = ack_bp.controls.iter().find(|c| c.id == "k9").and_then(|c| c.geometry.as_ref()).unwrap();
+    assert!(k7.height > 0.40, "Expected K7 tall 1x2 right key");
+    assert!(k9.width > 0.20, "Expected K9 wide 2x1 bottom key");
 
     // Firmware raw-mode init ack [0x02, 0xB0, 0x01, ...] must NOT trigger a phantom K1 press
     let ack = drv.decode_report(0x02, &[0x02, 0xB0, 0x01, 0, 0, 0, 0, 0, 0, 0]);

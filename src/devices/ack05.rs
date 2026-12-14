@@ -14,18 +14,20 @@ pub const ACK05_BLE_VENDOR_SERVICE_UUID: &str = "FFE0";
 pub const ACK05_BLE_VENDOR_WRITE_CHAR_UUID: &str = "0001";
 const DIAL_PULSE_MS: u64 = 220;
 
-const BUTTON_GRID: &[(&str, &str, ControlShape, f64, f64, f64, f64, usize)] = &[
-    ("k1", "K1", ControlShape::RoundedRect, 0.42, 0.20, 0.11, 0.21, 0),
-    ("k2", "K2", ControlShape::RoundedRect, 0.55, 0.20, 0.11, 0.21, 1),
-    ("k3", "K3", ControlShape::RoundedRect, 0.68, 0.20, 0.11, 0.21, 2),
-    ("k4", "K4", ControlShape::RoundedRect, 0.42, 0.45, 0.11, 0.21, 3),
-    ("k5", "K5", ControlShape::RoundedRect, 0.55, 0.45, 0.11, 0.21, 4),
-    ("k6", "K6", ControlShape::RoundedRect, 0.68, 0.45, 0.11, 0.21, 5),
-    ("k7", "K7", ControlShape::RoundedRect, 0.81, 0.20, 0.11, 0.46, 6),
-    ("k8", "K8", ControlShape::RoundedRect, 0.42, 0.70, 0.11, 0.21, 7),
-    ("k9", "K9", ControlShape::RoundedRect, 0.55, 0.70, 0.24, 0.21, 8),
-    ("k10", "K10", ControlShape::RoundedRect, 0.81, 0.70, 0.11, 0.21, 9),
-    ("k11", "Dial Center", ControlShape::Circle, 0.16, 0.36, 0.12, 0.25, 10),
+// Normalized coordinates match the physical 127.55mm × 70.49mm (1.81:1) ACK05 chassis:
+// Top-left dial bulge (x=0.035..0.345), open lower-left palm/battery deck, and 4×3 right keypad.
+const BUTTON_GRID: &[(&str, &str, ControlShape, f64, f64, f64, f64, bool, usize)] = &[
+    ("k1", "K1", ControlShape::RoundedRect, 0.415, 0.165, 0.122, 0.228, false, 0),
+    ("k2", "K2", ControlShape::RoundedRect, 0.557, 0.165, 0.122, 0.228, false, 1),
+    ("k3", "K3", ControlShape::RoundedRect, 0.699, 0.165, 0.122, 0.228, false, 2),
+    ("k4", "K4", ControlShape::RoundedRect, 0.415, 0.429, 0.122, 0.228, false, 3),
+    ("k5", "K5", ControlShape::RoundedRect, 0.557, 0.429, 0.122, 0.228, true, 4),
+    ("k6", "K6", ControlShape::RoundedRect, 0.699, 0.429, 0.122, 0.228, false, 5),
+    ("k7", "K7", ControlShape::RoundedRect, 0.841, 0.165, 0.122, 0.492, false, 6),
+    ("k8", "K8", ControlShape::RoundedRect, 0.415, 0.693, 0.122, 0.228, false, 7),
+    ("k9", "K9", ControlShape::RoundedRect, 0.557, 0.693, 0.264, 0.228, false, 8),
+    ("k10", "K10", ControlShape::RoundedRect, 0.841, 0.693, 0.122, 0.228, false, 9),
+    ("k11", "Dial Center", ControlShape::Circle, 0.131, 0.213, 0.118, 0.214, false, 10),
 ];
 
 /// Clean-room hardware blueprint for the XP-Pen ACK05 Wireless Shortcut Remote (0x28BD:0x0202).
@@ -33,11 +35,12 @@ const BUTTON_GRID: &[(&str, &str, ControlShape, f64, f64, f64, f64, usize)] = &[
 pub fn ack05_blueprint() -> DeviceDefinition {
     let mut controls: Vec<ControlDefinition> = BUTTON_GRID
         .iter()
-        .map(|&(id, label, shape, x, y, width, height, bit_idx)| ControlDefinition {
+        .map(|&(id, label, shape, x, y, width, height, has_tactile_dot, bit_idx)| ControlDefinition {
             id: id.into(),
             label: label.into(),
             kind: ControlKind::Button,
             has_display_lcd: false,
+            has_tactile_dot,
             geometry: Some(ControlGeometry { x, y, width, height, shape }),
             signature: Some(RawSignalSignature {
                 report_id: 0x02,
@@ -54,11 +57,12 @@ pub fn ack05_blueprint() -> DeviceDefinition {
         label: "Rotary Dial".into(),
         kind: ControlKind::RotaryEncoder,
         has_display_lcd: false,
+        has_tactile_dot: false,
         geometry: Some(ControlGeometry {
-            x: 0.08,
-            y: 0.19,
-            width: 0.28,
-            height: 0.59,
+            x: 0.035,
+            y: 0.040,
+            width: 0.310,
+            height: 0.560,
             shape: ControlShape::Ring,
         }),
         signature: Some(RawSignalSignature {
@@ -110,6 +114,13 @@ impl Ack05Driver {
     fn raw_mode_unlock_packet(len: usize) -> Vec<u8> {
         let mut payload = vec![0u8; len.max(10)];
         payload[..3].copy_from_slice(&[0x02, 0xB0, 0x04]);
+        payload
+    }
+
+    /// Queries vendor battery level + charging flag (`[0x02, 0xB8, 0x04, ...]`) since ACK05 omits GATT `180F`/`2A19`.
+    fn battery_query_packet(len: usize) -> Vec<u8> {
+        let mut payload = vec![0u8; len.max(10)];
+        payload[..3].copy_from_slice(&[0x02, 0xB8, 0x04]);
         payload
     }
 
@@ -166,6 +177,13 @@ impl DeviceDriver for Ack05Driver {
                     payload: Self::raw_mode_unlock_packet(10),
                     with_response: false,
                 },
+                HardwareTransportCommand::WriteBleCharacteristic {
+                    device_key: device_key.into(),
+                    service_uuid: ACK05_BLE_VENDOR_SERVICE_UUID.into(),
+                    characteristic_uuid: ACK05_BLE_VENDOR_WRITE_CHAR_UUID.into(),
+                    payload: Self::battery_query_packet(10),
+                    with_response: false,
+                },
             ],
             TransportKind::UsbHid | TransportKind::UsbWirelessDongle => vec![
                 HardwareTransportCommand::SendHidOutputReport {
@@ -178,6 +196,31 @@ impl DeviceDriver for Ack05Driver {
                     report_id: 0x02,
                     payload: Self::vendor_cmd(0x01, 0x01, 64),
                 },
+                HardwareTransportCommand::SendHidOutputReport {
+                    device_key: device_key.into(),
+                    report_id: 0x02,
+                    payload: Self::battery_query_packet(32),
+                },
+            ],
+        }
+    }
+
+    fn battery_poll_commands(&self, device_key: &str, transport: TransportKind) -> Vec<HardwareTransportCommand> {
+        match transport {
+            TransportKind::BluetoothLe if device_key.starts_with("hid-") => Vec::new(),
+            TransportKind::BluetoothLe => vec![HardwareTransportCommand::WriteBleCharacteristic {
+                device_key: device_key.into(),
+                service_uuid: ACK05_BLE_VENDOR_SERVICE_UUID.into(),
+                characteristic_uuid: ACK05_BLE_VENDOR_WRITE_CHAR_UUID.into(),
+                payload: Self::battery_query_packet(10),
+                with_response: false,
+            }],
+            TransportKind::UsbHid | TransportKind::UsbWirelessDongle => vec![
+                HardwareTransportCommand::SendHidOutputReport {
+                    device_key: device_key.into(),
+                    report_id: 0x02,
+                    payload: Self::battery_query_packet(32),
+                },
             ],
         }
     }
@@ -188,10 +231,24 @@ impl DeviceDriver for Ack05Driver {
         };
 
         if frame.get(1).copied() == Some(0xF2) {
+            // Wire format is `[0x02, 0xF2, 0x01, <percent>, <charging>, ...]`; guard against truncating tag `0x01`.
+            let (battery_percent, is_charging) = match frame.get(2).copied() {
+                Some(0x01) if frame.len() >= 4 => (
+                    Some(frame[3].min(100)),
+                    frame.get(4).map(|&b| b != 0),
+                ),
+                Some(0x01) => (None, None),
+                Some(0x00) if frame.len() >= 4 && frame[3] > 1 => (
+                    Some(frame[3].min(100)),
+                    frame.get(4).map(|&b| b != 0),
+                ),
+                Some(pct) => (Some(pct.min(100)), frame.get(3).map(|&b| b != 0)),
+                None => (None, None),
+            };
             return DriverDecodeOutput {
                 events: Vec::new(),
-                battery_percent: frame.get(2).map(|p| (*p).min(100)),
-                is_charging: frame.get(3).map(|&b| b != 0),
+                battery_percent,
+                is_charging,
             };
         }
 

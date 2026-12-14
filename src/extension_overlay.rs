@@ -2,7 +2,7 @@ use crate::devices::virtual_pad_blueprint;
 use crate::engine::{active_profile, ActionEngine, EngineOutcome};
 use crate::extension::{MacroPadState, SyncMask};
 use crate::model::{DeviceConfig, DeviceDefinition, NormalizedInputEvent};
-use crate::ui::build_overlay_spec_json;
+use crate::ui::{attach_battery_telemetry, build_overlay_spec_json};
 use archipelago_sdk::traits::{Context, RingTarget};
 use serde_json::json;
 use std::collections::HashSet;
@@ -81,6 +81,14 @@ impl MacroPadState {
             return;
         };
         let live_driver = self.drivers.iter().find(|(_, d)| d.blueprint().id == dev_id);
+        let battery = live_driver
+            .and_then(|(k, _)| self.transports.battery_for(k))
+            .or_else(|| {
+                self.telemetry_by_key
+                    .values()
+                    .find(|t| t.device_id == dev_id)
+                    .and_then(|t| t.battery_percent.map(|p| (p, t.is_charging)))
+            });
         let folder_stack = live_driver
             .and_then(|(k, _)| self.engines.get(k))
             .map(|e| e.folder_stack().to_vec())
@@ -89,7 +97,7 @@ impl MacroPadState {
         let active_ids = live_driver.map(|(_, d)| d.active_control_ids()).unwrap_or_default();
         let dial_dir = live_driver.and_then(|(_, d)| d.active_dial_direction());
         let dial_degrees = live_driver.and_then(|(_, d)| d.dial_rotation_degrees());
-        let spec = build_overlay_spec_json(
+        let mut spec = build_overlay_spec_json(
             &dev_def,
             &dev_cfg,
             profile,
@@ -101,6 +109,7 @@ impl MacroPadState {
             &self.dock_widget_catalog,
             &self.dock_widget_previews,
         );
+        attach_battery_telemetry(&mut spec, battery);
         ctx.send_raw_event("set_keymap_overlay", spec).await;
     }
 

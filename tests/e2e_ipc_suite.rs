@@ -138,7 +138,20 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     ipc.recv_until(timeout, |f| {
         f["method"] == "hardware_ble_write"
             && f["payload"]["service_uuid"] == "FFE0"
+            && f["payload"]["payload"].as_array().map(|a| a.get(1) == Some(&json!(0xB8))).unwrap_or(false)
     });
+
+    // Inject ACK05 vendor battery frame `[0x02, 0xF2, 0x01, 78, 1, ...]` -> updates Connected Devices badge + subtitle
+    ipc.send_event("host_ble_event", json!({
+        "kind": "input_report",
+        "device_key": "ble-ack05-uuid",
+        "packet": { "report_id": 2, "payload": [2, 242, 1, 78, 1, 0, 0, 0, 0, 0] }
+    }));
+    let bat_pane = ipc.recv_until(timeout, |f| {
+        f["method"] == "set_settings_pane" && f["payload"].to_string().contains("78% Charging")
+    });
+    assert!(bat_pane["payload"].to_string().contains("\"badge_text\":\"78%\""));
+    assert!(bat_pane["payload"].to_string().contains("\"battery_percent\":78"));
 
     // 6. Bind Stream Deck MK.2 Key 1 to Cmd+B via scoped profile/popover action, & K2 to an OpenFolder -> navigate into & back out of folder!
     ipc.send_event("value_changed", json!({
@@ -324,6 +337,9 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
     assert_eq!(overlay_open["payload"]["dismiss_action_id"], "overlay_dismiss:xppen-ack05");
     assert_eq!(overlay_open["payload"]["physical_width_mm"], json!(127.55));
     assert_eq!(overlay_open["payload"]["physical_height_mm"], json!(70.49));
+    assert_eq!(overlay_open["payload"]["battery_percent"], json!(78));
+    assert_eq!(overlay_open["payload"]["is_charging"], json!(true));
+    assert_eq!(overlay_open["payload"]["key_map"]["battery_percent"], json!(78));
     assert_eq!(overlay_open["payload"]["breadcrumb"], json!(["Xcode"]));
     assert_eq!(overlay_open["payload"]["can_go_back"], false);
 

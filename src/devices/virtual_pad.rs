@@ -83,6 +83,7 @@ pub fn virtual_pad_blueprint(def: &VirtualPadDefinition) -> DeviceDefinition {
                 label: format!("Key {}", idx + 1),
                 kind: ControlKind::Button,
                 has_display_lcd: true,
+                has_tactile_dot: false,
                 geometry: Some(ControlGeometry {
                     x: margin_x + (col as f64) * col_step + gap_x_offset,
                     y: margin_y + (row as f64) * row_step + gap_y_offset,

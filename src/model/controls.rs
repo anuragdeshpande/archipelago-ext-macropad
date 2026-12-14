@@ -102,6 +102,8 @@ pub struct ControlDefinition {
     pub label: String,
     pub kind: ControlKind,
     pub has_display_lcd: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_tactile_dot: bool,
     pub geometry: Option<ControlGeometry>,
     pub signature: Option<RawSignalSignature>,
 }

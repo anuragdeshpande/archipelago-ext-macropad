@@ -89,6 +89,7 @@ impl MacroPadState {
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
         let mut mask = SyncMask::NONE;
 
+        let attached = self.transports.attached_devices().into_iter().cloned().collect::<Vec<_>>();
         let keys: Vec<String> = self.drivers.keys().cloned().collect();
         for key in keys {
             let Some(drv) = self.drivers.get(&key) else { continue; };
@@ -102,6 +103,24 @@ impl MacroPadState {
             }
 
             let dev_id = drv.blueprint().id;
+            let transport_kind = attached.iter().find(|d| d.device_key == key).map(|d| d.transport);
+            let poll_interval_ms: u64 = if self.transports.battery_for(&key).is_none() {
+                2_000
+            } else {
+                60_000
+            };
+            let last_poll = self.last_battery_poll_ms.get(&key).copied().unwrap_or(0);
+            let dev_enabled = self.config.devices.get(&dev_id).is_none_or(|c| c.enabled);
+            if self.config.enabled && dev_enabled && now_ms.saturating_sub(last_poll) >= poll_interval_ms {
+                if let Some(transport) = transport_kind {
+                    let poll_cmds = drv.battery_poll_commands(&key, transport);
+                    if !poll_cmds.is_empty() {
+                        self.last_battery_poll_ms.insert(key.clone(), now_ms);
+                        self.send_transport_commands(&poll_cmds, ctx).await;
+                    }
+                }
+            }
+
             let Some(dev_cfg) = self.config.devices.get_mut(&dev_id) else { continue; };
             let hold_ms = self.config.hold_threshold_ms;
             let global_enabled = self.config.enabled;
@@ -219,6 +238,7 @@ impl MacroPadState {
                 self.telemetry_by_key.remove(&device_key);
                 self.dial_pulse_visible.remove(&device_key);
                 self.low_battery_alerted.remove(&device_key);
+                self.last_battery_poll_ms.remove(&device_key);
                 self.last_lcd_frames.retain(|(k, _), _| k != &device_key);
                 self.log_trace(format!("DETACH {device_key}"));
                 let detached_is_configured = detached_bp_id.is_some();
@@ -330,8 +350,11 @@ impl MacroPadState {
             self.dial_pulse_visible.insert(device_key.to_string(), true);
         }
 
+        let mut mask = if decoded.events.is_empty() { SyncMask::NONE } else { SyncMask::SURFACES };
         if let Some(bat) = decoded.battery_percent {
-            self.update_battery(device_key, bat, decoded.is_charging.unwrap_or(false), ctx).await;
+            if self.update_battery(device_key, bat, decoded.is_charging.unwrap_or(false), ctx).await {
+                mask.surfaces = true;
+            }
         }
 
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
@@ -352,8 +375,6 @@ impl MacroPadState {
             }
             (all, engine.folder_stack().to_vec())
         };
-
-        let mut mask = if decoded.events.is_empty() { SyncMask::NONE } else { SyncMask::SURFACES };
         for outcome in outcomes {
             if matches!(outcome, EngineOutcome::FolderChanged { .. }) {
                 if let Some(dev_cfg) = self.config.devices.get(&bp.id) {
@@ -413,15 +434,23 @@ impl MacroPadState {
         }
     }
 
-    async fn update_battery(&mut self, device_key: &str, percent: u8, is_charging: bool, ctx: &Context) {
+    async fn update_battery(&mut self, device_key: &str, percent: u8, is_charging: bool, ctx: &Context) -> bool {
+        let clamped = percent.min(100);
+        let prev = self.transports.battery_for(device_key);
+        let changed = prev != Some((clamped, is_charging));
+        self.transports.set_battery(device_key, clamped, is_charging);
+        if changed {
+            self.log_trace(format!("BATTERY [{device_key}] {clamped}% charging={is_charging}"));
+        }
         if let Some(t) = self.telemetry_by_key.get_mut(device_key) {
-            t.battery_percent = Some(percent);
+            t.battery_percent = Some(clamped);
             t.is_charging = is_charging;
-            if percent <= 15 && !is_charging && self.low_battery_alerted.insert(device_key.into()) {
-                ctx.update_live_activity(build_low_battery_live_activity(&t.device_name, percent)).await;
-            } else if percent > 20 || is_charging {
+            if clamped <= 15 && !is_charging && self.low_battery_alerted.insert(device_key.into()) {
+                ctx.update_live_activity(build_low_battery_live_activity(&t.device_name, clamped)).await;
+            } else if clamped > 20 || is_charging {
                 self.low_battery_alerted.remove(device_key);
             }
         }
+        changed
     }
 }
