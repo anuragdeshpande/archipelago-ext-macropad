@@ -82,7 +82,7 @@ impl MacroPadState {
         self.editor_folder_stacks.retain(|(d, _), _| d != dev_id);
         if self.active_overlay_device_id.as_deref() == Some(dev_id) {
             self.active_overlay_device_id = None;
-            ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+            self.clear_keymap_overlay(ctx).await;
         }
         self.log_trace(format!("VIRTUAL PAD deleted {dev_id}"));
         SyncMask::ALL

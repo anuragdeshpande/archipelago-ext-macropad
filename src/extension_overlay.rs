@@ -60,21 +60,26 @@ impl MacroPadState {
             .collect()
     }
 
-    pub async fn sync_keymap_overlay(&self, ctx: &Context) {
+    pub(crate) async fn clear_keymap_overlay(&mut self, ctx: &Context) {
+        self.last_overlay_payload = None;
+        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+    }
+
+    pub async fn sync_keymap_overlay(&mut self, ctx: &Context) {
         let Some(dev_id) = self.active_overlay_device_id.as_deref() else {
             return;
         };
         if !self.config.enabled {
-            ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+            self.clear_keymap_overlay(ctx).await;
             return;
         }
         let Some(dev_def) = self.device_definition_by_id(dev_id) else {
-            ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+            self.clear_keymap_overlay(ctx).await;
             return;
         };
         let dev_cfg = self.config.device_config(dev_id).cloned().unwrap_or_else(|| DeviceConfig::clean_for_device(&dev_def));
         if !dev_cfg.enabled {
-            ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+            self.clear_keymap_overlay(ctx).await;
             return;
         }
         let Some(profile) = active_profile(&dev_cfg) else {
@@ -110,19 +115,23 @@ impl MacroPadState {
             &self.dock_widget_previews,
         );
         attach_battery_telemetry(&mut spec, battery);
+        if self.last_overlay_payload.as_ref() == Some(&spec) {
+            return;
+        }
+        self.last_overlay_payload = Some(spec.clone());
         ctx.send_raw_event("set_keymap_overlay", spec).await;
     }
 
     pub async fn toggle_overlay_for_device(&mut self, dev_id: &str, ctx: &Context) -> SyncMask {
         if self.active_overlay_device_id.as_deref() == Some(dev_id) {
             self.active_overlay_device_id = None;
-            ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+            self.clear_keymap_overlay(ctx).await;
             self.log_trace(format!("OVERLAY closed ({dev_id})"));
             SyncMask::NONE
         } else {
             self.active_overlay_device_id = Some(dev_id.to_string());
             self.log_trace(format!("OVERLAY opened ({dev_id})"));
-            SyncMask::SURFACES
+            SyncMask::OVERLAY
         }
     }
 
@@ -136,7 +145,7 @@ impl MacroPadState {
         if let Some(dev_id) = action_id.strip_prefix("overlay_dismiss:") {
             if self.active_overlay_device_id.as_deref() == Some(dev_id) {
                 self.active_overlay_device_id = None;
-                ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                self.clear_keymap_overlay(ctx).await;
             }
             return Some(SyncMask::NONE);
         }

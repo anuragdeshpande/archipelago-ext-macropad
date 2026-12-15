@@ -1,7 +1,7 @@
 mod common;
 
 use common::{contains_node_type, IpcHarness};
-use serde_json::{json, Value};
+use serde_json::json;
 use std::time::Duration;
 
 #[test]
@@ -409,5 +409,65 @@ fn e2e_out_of_process_multi_device_subpanels_streamdeck_init_clean_defaults_and_
 
     assert_eq!(ipc2.terminate(), 0);
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn overlay_dial_burst_skips_redundant_settings_pane_syncs() {
+    let dir = std::env::temp_dir().join(format!("macropad-burst-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+
+    let mut ipc = IpcHarness::spawn(&dir);
+    let timeout = Duration::from_secs(4);
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    ipc.send_event("host_hid_event", json!({
+        "kind": "device_attached",
+        "device": {
+            "device_key": "hid-28bd-0202-011cb415-0001",
+            "name": "Shortcut Remote",
+            "vendor_id": 0x28BD,
+            "product_id": 0x0202,
+            "usage_page": 1,
+            "usage": 6,
+            "transport": "bluetooth_le",
+            "service_uuids": []
+        }
+    }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_settings_pane");
+
+    ipc.send_event("button_clicked", json!({ "action_id": "overlay_toggle:xppen-ack05" }));
+    ipc.recv_until(timeout, |f| f["method"] == "set_keymap_overlay");
+
+    // Burst 25 consecutive clockwise dial detents while overlay is open.
+    for _ in 0..25 {
+        ipc.send_event("host_hid_event", json!({
+            "kind": "input_report",
+            "device_key": "hid-28bd-0202-011cb415-0001",
+            "report_id": 2,
+            "payload": [2, 0xF0, 0, 0, 0, 0, 0, 0x01, 0, 0]
+        }));
+    }
+    ipc.send_event("button_clicked", json!({ "action_id": "overlay_dismiss:xppen-ack05" }));
+
+    let mut settings_during_burst = 0usize;
+    let mut overlay_updates = 0usize;
+    ipc.recv_until(timeout, |f| {
+        if f["method"] == "set_settings_pane" {
+            settings_during_burst += 1;
+        } else if f["method"] == "set_keymap_overlay" {
+            overlay_updates += 1;
+        }
+        f["method"] == "clear_keymap_overlay"
+    });
+
+    assert_eq!(
+        settings_during_burst, 0,
+        "Live dial ticks while overlay is open must never broadcast full 100KB set_settings_pane"
+    );
+    assert_eq!(overlay_updates, 25, "All 25 dial angle updates should emit lightweight overlay diffs");
+
+    assert_eq!(ipc.terminate(), 0);
     let _ = std::fs::remove_dir_all(&dir);
 }

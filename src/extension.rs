@@ -36,6 +36,7 @@ pub struct SyncMask {
 
 impl SyncMask {
     pub const NONE: Self = Self { persist: false, lcd: false, surfaces: false, overlay: false };
+    pub const OVERLAY: Self = Self { persist: false, lcd: false, surfaces: false, overlay: true };
     pub const LCD: Self = Self { persist: false, lcd: true, surfaces: false, overlay: false };
     pub const SURFACES: Self = Self { persist: false, lcd: false, surfaces: true, overlay: false };
     pub const LCD_AND_SURFACES: Self = Self { persist: false, lcd: true, surfaces: true, overlay: false };
@@ -58,6 +59,8 @@ pub struct MacroPadState {
     pub draft_virtual_pad: (String, String),
     pub dial_pulse_visible: HashMap<String, bool>,
     pub active_overlay_device_id: Option<String>,
+    pub(crate) last_overlay_payload: Option<Value>,
+    pub(crate) last_live_settings_sync_ms: u64,
     pub learning: LearningSession,
     pub onboarding: OnboardingState,
     pub offline_preview: bool,
@@ -97,6 +100,8 @@ impl MacroPadState {
             draft_virtual_pad: (String::new(), "4x3".into()),
             dial_pulse_visible: HashMap::new(),
             active_overlay_device_id: None,
+            last_overlay_payload: None,
+            last_live_settings_sync_ms: 0,
             learning: LearningSession::from_blueprint(&blueprint),
             onboarding: OnboardingState::default(),
             offline_preview: false,

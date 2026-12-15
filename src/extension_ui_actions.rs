@@ -33,7 +33,7 @@ impl MacroPadState {
                 if let Some(v) = value.as_bool() {
                     self.config.enabled = v;
                     if !v && self.active_overlay_device_id.take().is_some() {
-                        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                        self.clear_keymap_overlay(ctx).await;
                     }
                     return SyncMask::ALL;
                 }
@@ -99,7 +99,7 @@ impl MacroPadState {
                     self.config.ensure_device_config(&dev_def).enabled = v;
                     if !v && self.active_overlay_device_id.as_deref() == Some(dev_id) {
                         self.active_overlay_device_id = None;
-                        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                        self.clear_keymap_overlay(ctx).await;
                     }
                     return SyncMask::ALL;
                 }

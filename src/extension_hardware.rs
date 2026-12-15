@@ -97,7 +97,7 @@ impl MacroPadState {
             let dial_was = self.dial_pulse_visible.get(&key).copied().unwrap_or(false);
             if dial_was && !dial_now {
                 self.dial_pulse_visible.insert(key.clone(), false);
-                mask.surfaces = true;
+                mask.overlay = true;
             } else if dial_now {
                 self.dial_pulse_visible.insert(key.clone(), true);
             }
@@ -247,7 +247,7 @@ impl MacroPadState {
                         && !self.drivers.values().any(|d| d.blueprint().id == bp_id)
                     {
                         self.active_overlay_device_id = None;
-                        ctx.send_raw_event("clear_keymap_overlay", json!({})).await;
+                        self.clear_keymap_overlay(ctx).await;
                     }
                 }
                 if detached_is_configured {
@@ -350,7 +350,7 @@ impl MacroPadState {
             self.dial_pulse_visible.insert(device_key.to_string(), true);
         }
 
-        let mut mask = if decoded.events.is_empty() { SyncMask::NONE } else { SyncMask::SURFACES };
+        let mut mask = if decoded.events.is_empty() { SyncMask::NONE } else { SyncMask::OVERLAY };
         if let Some(bat) = decoded.battery_percent {
             if self.update_battery(device_key, bat, decoded.is_charging.unwrap_or(false), ctx).await {
                 mask.surfaces = true;
@@ -358,6 +358,19 @@ impl MacroPadState {
         }
 
         let now_ms = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+        if !decoded.events.is_empty() && self.active_overlay_device_id.is_none() {
+            let continuous_only = decoded.events.iter().all(|ev| {
+                matches!(
+                    ev,
+                    crate::model::NormalizedInputEvent::EncoderTick { .. }
+                        | crate::model::NormalizedInputEvent::TouchSlide { .. }
+                )
+            });
+            if !continuous_only || now_ms.saturating_sub(self.last_live_settings_sync_ms) >= 250 {
+                self.last_live_settings_sync_ms = now_ms;
+                mask.surfaces = true;
+            }
+        }
         let global_enabled = self.config.enabled;
         let hold_ms = self.config.hold_threshold_ms;
         self.config.ensure_device_config(&bp);

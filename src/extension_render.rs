@@ -161,7 +161,7 @@ impl MacroPadState {
     pub fn render_settings_node(&self) -> SDUINode { self.with_render_state(build_settings_pane) }
     pub fn render_settings_json(&self) -> Value { self.with_render_state(build_settings_pane_json) }
 
-    pub async fn sync_surfaces(&self, ctx: &Context) {
+    pub async fn sync_surfaces(&mut self, ctx: &Context) {
         ctx.send_raw_event("set_settings_pane", self.render_settings_json()).await;
         self.sync_ring_targets(ctx).await;
         self.sync_keymap_overlay(ctx).await;
