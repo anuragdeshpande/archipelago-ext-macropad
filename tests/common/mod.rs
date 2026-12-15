@@ -120,6 +120,7 @@ impl Drop for IpcHarness {
     }
 }
 
+#[allow(dead_code)]
 pub fn contains_node_type(node: &Value, target: &str) -> bool {
     if node.get("type").and_then(Value::as_str) == Some(target) {
         return true;

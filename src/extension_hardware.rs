@@ -105,7 +105,12 @@ impl MacroPadState {
             let dev_id = drv.blueprint().id;
             let transport_kind = attached.iter().find(|d| d.device_key == key).map(|d| d.transport);
             let poll_interval_ms: u64 = if self.transports.battery_for(&key).is_none() {
-                2_000
+                match self.battery_poll_attempts.get(&key).copied().unwrap_or(0) {
+                    0 => 2_000,
+                    1 => 5_000,
+                    2 => 15_000,
+                    _ => 60_000,
+                }
             } else {
                 60_000
             };
@@ -116,6 +121,7 @@ impl MacroPadState {
                     let poll_cmds = drv.battery_poll_commands(&key, transport);
                     if !poll_cmds.is_empty() {
                         self.last_battery_poll_ms.insert(key.clone(), now_ms);
+                        *self.battery_poll_attempts.entry(key.clone()).or_insert(0) += 1;
                         self.send_transport_commands(&poll_cmds, ctx).await;
                     }
                 }
@@ -239,6 +245,7 @@ impl MacroPadState {
                 self.dial_pulse_visible.remove(&device_key);
                 self.low_battery_alerted.remove(&device_key);
                 self.last_battery_poll_ms.remove(&device_key);
+                self.battery_poll_attempts.remove(&device_key);
                 self.last_lcd_frames.retain(|(k, _), _| k != &device_key);
                 self.log_trace(format!("DETACH {device_key}"));
                 let detached_is_configured = detached_bp_id.is_some();
@@ -366,8 +373,7 @@ impl MacroPadState {
                         | crate::model::NormalizedInputEvent::TouchSlide { .. }
                 )
             });
-            if !continuous_only || now_ms.saturating_sub(self.last_live_settings_sync_ms) >= 250 {
-                self.last_live_settings_sync_ms = now_ms;
+            if !continuous_only {
                 mask.surfaces = true;
             }
         }
@@ -452,6 +458,7 @@ impl MacroPadState {
         let prev = self.transports.battery_for(device_key);
         let changed = prev != Some((clamped, is_charging));
         self.transports.set_battery(device_key, clamped, is_charging);
+        self.battery_poll_attempts.remove(device_key);
         if changed {
             self.log_trace(format!("BATTERY [{device_key}] {clamped}% charging={is_charging}"));
         }

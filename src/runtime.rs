@@ -59,6 +59,13 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
 
     loop {
         tokio::select! {
+            biased;
+            cmd_opt = rx.recv() => {
+                if let Some(cmd) = cmd_opt {
+                    let msg = command_to_ipc(cmd)?;
+                    write_message(&mut writer, &msg).await?;
+                }
+            }
             inbound = in_rx.recv() => {
                 let Some(msg_res) = inbound else { break; };
                 match msg_res {
@@ -103,12 +110,6 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
                         eprintln!("[macropad-runtime] IPC read error: {err}");
                         break;
                     }
-                }
-            }
-            cmd_opt = rx.recv() => {
-                if let Some(cmd) = cmd_opt {
-                    let msg = command_to_ipc(cmd)?;
-                    write_message(&mut writer, &msg).await?;
                 }
             }
             _ = poll_tick.tick() => {
