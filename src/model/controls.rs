@@ -169,6 +169,18 @@ pub enum NormalizedInputEvent {
     TouchSlide { control_id: String, delta: i16 },
 }
 
+impl NormalizedInputEvent {
+    pub fn control_id(&self) -> &str {
+        match self {
+            Self::ButtonDown { control_id }
+            | Self::ButtonUp { control_id }
+            | Self::EncoderTick { control_id, .. }
+            | Self::TouchTap { control_id }
+            | Self::TouchSlide { control_id, .. } => control_id,
+        }
+    }
+}
+
 /// Live hardware status and battery telemetry reported to Archipelago surfaces.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceTelemetry {

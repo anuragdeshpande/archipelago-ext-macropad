@@ -129,7 +129,11 @@ jobs:
           ARCHIVE="${SLUG}-${VERSION}.tar.gz"
 
           cp extension-manifest.json dist/stage/extension-manifest.json
-          tar -czf "dist/${ARCHIVE}" -C dist/stage "${EXEC}" extension-manifest.json
+          cp NOTICE dist/stage/NOTICE
+          rm -rf dist/stage/bundeck-engine
+          cp -R bundeck-engine dist/stage/bundeck-engine
+          find dist/stage/bundeck-engine -name '*.test.ts' -delete
+          tar -czf "dist/${ARCHIVE}" -C dist/stage "${EXEC}" extension-manifest.json NOTICE bundeck-engine
 
           SHA256="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
           SIZE_BYTES="$(stat -f%z "dist/${ARCHIVE}")"

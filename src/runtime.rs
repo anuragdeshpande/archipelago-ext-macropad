@@ -5,10 +5,35 @@ use std::error::Error;
 use tokio::io::{stdin, stdout};
 use tokio::sync::mpsc;
 
+const ACTIVE_POLL_INTERVAL_MS: u64 = 140;
+const IDLE_POLL_INTERVAL_MS: u64 = 1500;
+
+/// Optional hint allowing an extension to slow background polling when no holds,
+/// double-taps, or dial animations are in flight.
+pub trait AdaptivePollExtension: ArchipelagoExtension {
+    fn is_polling_idle(&self) -> bool {
+        false
+    }
+}
+
 /// Runs an Archipelago extension with a dedicated stdin reader task so `tokio::select!`
 /// never cancels `read_message` mid-frame when an outbound `HostCommand` wakes the loop.
 pub async fn run_cancel_safe<E: ArchipelagoExtension>(
+    extension: E,
+) -> Result<(), Box<dyn Error>> {
+    run_cancel_safe_inner(extension, |_| false).await
+}
+
+/// Runs an extension implementing `AdaptivePollExtension` with demand-driven idle backoff.
+pub async fn run_cancel_safe_adaptive<E: AdaptivePollExtension>(
+    extension: E,
+) -> Result<(), Box<dyn Error>> {
+    run_cancel_safe_inner(extension, E::is_polling_idle).await
+}
+
+async fn run_cancel_safe_inner<E: ArchipelagoExtension>(
     mut extension: E,
+    is_idle: fn(&E) -> bool,
 ) -> Result<(), Box<dyn Error>> {
     let mut reader = stdin();
     let mut writer = stdout();
@@ -54,10 +79,18 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
         }
     });
 
-    let mut poll_tick = tokio::time::interval(std::time::Duration::from_millis(140));
-    poll_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    let mut next_poll_at = tokio::time::Instant::now()
+        + std::time::Duration::from_millis(ACTIVE_POLL_INTERVAL_MS);
 
     loop {
+        let poll_delay = if is_idle(&extension) {
+            std::time::Duration::from_millis(IDLE_POLL_INTERVAL_MS)
+        } else {
+            std::time::Duration::from_millis(ACTIVE_POLL_INTERVAL_MS)
+        };
+        if next_poll_at > tokio::time::Instant::now() + poll_delay {
+            next_poll_at = tokio::time::Instant::now() + poll_delay;
+        }
         tokio::select! {
             biased;
             cmd_opt = rx.recv() => {
@@ -112,7 +145,8 @@ pub async fn run_cancel_safe<E: ArchipelagoExtension>(
                     }
                 }
             }
-            _ = poll_tick.tick() => {
+            _ = tokio::time::sleep_until(next_poll_at) => {
+                next_poll_at = tokio::time::Instant::now() + poll_delay;
                 extension.on_event(
                     ExtensionEvent::Custom {
                         event_name: "__poll_tick".to_string(),

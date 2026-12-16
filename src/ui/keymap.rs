@@ -1,3 +1,4 @@
+use crate::brains::{resolve_tile_state, LiveTileState};
 use crate::engine::{active_bindings_for_profile, FolderFrame};
 use crate::model::{
     preview_cache_key, ActionKind, AppProfile, ControlBinding, ControlKind, ControlShape,
@@ -6,7 +7,8 @@ use crate::model::{
 use crate::ui::inspector::build_control_popover_tabs;
 pub use crate::ui::keymap_overlay::{
     attach_battery_telemetry, build_calibration_key_map_node, build_device_appearance_node,
-    build_overlay_spec_json, inject_interactive_key_maps, short_action_label,
+    build_overlay_spec_json, build_overlay_spec_json_with_live, inject_interactive_key_maps,
+    short_action_label,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -159,7 +161,8 @@ fn folder_breadcrumb_for(profile: &AppProfile, folder_stack: &[FolderFrame]) -> 
 }
 
 /// Shared DRY builder mapping any device + binding slice into `InteractiveKeyMapPayload`.
-pub(crate) fn build_profile_key_map_payload(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_profile_key_map_payload_with_live(
     device: &DeviceDefinition,
     profile: &AppProfile,
     folder_stack: &[FolderFrame],
@@ -174,6 +177,7 @@ pub(crate) fn build_profile_key_map_payload(
     action_prefix: &str,
     dock_catalog: &[DockWidgetKeyDescriptor],
     dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    live_tile_states: &HashMap<String, LiveTileState>,
 ) -> InteractiveKeyMapPayload {
     let bindings: &[ControlBinding] = active_bindings_for_profile(profile, folder_stack).unwrap_or(&[]);
     let button_count = device
@@ -232,6 +236,8 @@ pub(crate) fn build_profile_key_map_payload(
                 }
                 _ => None,
             });
+            let live_state = binding
+                .and_then(|b| resolve_tile_state(live_tile_states, &device.id, &ctrl.id, &b.primary_action));
             let (key_label, sublabel) = if ctrl.kind == ControlKind::RotaryEncoder {
                 (
                     display_label.clone(),
@@ -247,11 +253,11 @@ pub(crate) fn build_profile_key_map_payload(
                 let value = (!preview.value_text.is_empty()).then(|| preview.value_text.clone());
                 (title, value)
             } else if let Some(b) = binding {
-                let explicit_name = b
-                    .custom_label
-                    .as_deref()
+                let explicit_name = live_state
+                    .and_then(|s| s.label.as_deref())
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
+                    .or_else(|| b.custom_label.as_deref().map(str::trim).filter(|s| !s.is_empty()))
                     .or_else(|| match &b.primary_action {
                         ActionKind::OpenFolder { folder_id, name } => (!name.trim().is_empty())
                             .then_some(name.trim())
@@ -265,10 +271,13 @@ pub(crate) fn build_profile_key_map_payload(
                         _ => None,
                     });
                 if let Some(name) = explicit_name {
-                    (name.to_string(), None)
+                    let sub = live_state.and_then(|s| s.sublabel.clone());
+                    (name.to_string(), sub)
                 } else if !matches!(b.primary_action, ActionKind::Disabled) {
                     let fallback = short_action_label(&b.primary_action);
-                    let sub = (!fallback.trim().is_empty()).then_some(fallback);
+                    let sub = live_state
+                        .and_then(|s| s.sublabel.clone())
+                        .or_else(|| (!fallback.trim().is_empty()).then_some(fallback));
                     (display_label.clone(), sub)
                 } else {
                     (display_label.clone(), None)
@@ -316,7 +325,9 @@ pub(crate) fn build_profile_key_map_payload(
                 is_selected: selected_control_id == Some(ctrl.id.as_str())
                     || dock_preview.is_some_and(|p| p.is_expanded && p.is_active_tab),
                 is_active: is_physically_active,
-                badge: ctrl.has_display_lcd.then(|| "LCD".into()),
+                badge: live_state
+                    .and_then(|s| s.badge.clone())
+                    .or_else(|| ctrl.has_display_lcd.then(|| "LCD".into())),
                 action_id: Some(format!("{action_prefix}:{}", ctrl.id)),
                 icon_name,
                 is_folder,
@@ -402,6 +413,7 @@ pub(crate) fn build_profile_key_map_payload(
 }
 
 /// Builds a Settings `interactive_key_map` node with contextual editing popovers.
+#[allow(clippy::too_many_arguments)]
 pub fn build_profile_key_map_node(
     device: &DeviceDefinition,
     profile: &AppProfile,
@@ -416,11 +428,45 @@ pub fn build_profile_key_map_node(
     dock_catalog: &[DockWidgetKeyDescriptor],
     dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> Value {
-    let payload = build_profile_key_map_payload(
+    build_profile_key_map_node_with_live(
+        device,
+        profile,
+        folder_stack,
+        selected_control_id,
+        active_control_ids,
+        active_dial_direction,
+        dial_rotation_degrees,
+        orientation_degrees,
+        show_all_labels,
+        hold_threshold_ms,
+        dock_catalog,
+        dock_previews,
+        &HashMap::new(),
+    )
+}
+
+/// Builds a Settings `interactive_key_map` node with live plugin/variable tile overrides.
+#[allow(clippy::too_many_arguments)]
+pub fn build_profile_key_map_node_with_live(
+    device: &DeviceDefinition,
+    profile: &AppProfile,
+    folder_stack: &[FolderFrame],
+    selected_control_id: Option<&str>,
+    active_control_ids: &[String],
+    active_dial_direction: Option<&str>,
+    dial_rotation_degrees: Option<f64>,
+    orientation_degrees: u16,
+    show_all_labels: bool,
+    hold_threshold_ms: u64,
+    dock_catalog: &[DockWidgetKeyDescriptor],
+    dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    live_tile_states: &HashMap<String, LiveTileState>,
+) -> Value {
+    let payload = build_profile_key_map_payload_with_live(
         device, profile, folder_stack, selected_control_id, active_control_ids,
         active_dial_direction, dial_rotation_degrees, orientation_degrees, show_all_labels,
         hold_threshold_ms, true, &format!("dev:{}:select_control", device.id),
-        dock_catalog, dock_previews,
+        dock_catalog, dock_previews, live_tile_states,
     );
     serde_json::json!({
         "type": "interactive_key_map",

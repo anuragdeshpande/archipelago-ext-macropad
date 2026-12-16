@@ -38,6 +38,7 @@ fn paginated_folders_preserve_parent_page_and_migrate_legacy_bindings() {
         custom_icon: None,
         primary_action: ActionKind::OpenFolder { folder_id: "media".into(), name: "Media".into() },
         hold_action: None,
+    double_tap_action: None,
     });
     dev_cfg.profiles[0].folders.insert("media".into(), FolderDefinition {
         id: "media".into(),
@@ -45,15 +46,15 @@ fn paginated_folders_preserve_parent_page_and_migrate_legacy_bindings() {
         pages: vec![
             FolderPage {
                 bindings: vec![
-                    ControlBinding { control_id: "k14".into(), custom_label: Some("Next".into()), custom_icon: None, primary_action: ActionKind::FolderPageNext, hold_action: None },
-                    ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+                    ControlBinding { control_id: "k14".into(), custom_label: Some("Next".into()), custom_icon: None, primary_action: ActionKind::FolderPageNext, hold_action: None, double_tap_action: None },
+                    ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None, double_tap_action: None },
                 ],
             },
             FolderPage {
                 bindings: vec![
-                    ControlBinding { control_id: "k13".into(), custom_label: Some("Prev".into()), custom_icon: None, primary_action: ActionKind::FolderPagePrev, hold_action: None },
-                    ControlBinding { control_id: "k2".into(), custom_label: Some("Audio".into()), custom_icon: None, primary_action: ActionKind::OpenFolder { folder_id: "audio".into(), name: "Audio".into() }, hold_action: None },
-                    ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+                    ControlBinding { control_id: "k13".into(), custom_label: Some("Prev".into()), custom_icon: None, primary_action: ActionKind::FolderPagePrev, hold_action: None, double_tap_action: None },
+                    ControlBinding { control_id: "k2".into(), custom_label: Some("Audio".into()), custom_icon: None, primary_action: ActionKind::OpenFolder { folder_id: "audio".into(), name: "Audio".into() }, hold_action: None, double_tap_action: None },
+                    ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None, double_tap_action: None },
                 ],
             },
         ],
@@ -62,8 +63,8 @@ fn paginated_folders_preserve_parent_page_and_migrate_legacy_bindings() {
         "audio",
         "Audio",
         vec![
-            ControlBinding { control_id: "k1".into(), custom_label: Some("Mute".into()), custom_icon: None, primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None },
-            ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
+            ControlBinding { control_id: "k1".into(), custom_label: Some("Mute".into()), custom_icon: None, primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None, double_tap_action: None },
+            ControlBinding { control_id: "k15".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None, double_tap_action: None },
         ],
     ));
 

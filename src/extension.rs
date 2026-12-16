@@ -1,3 +1,4 @@
+use crate::brains::{BunDeckEngineManager, LiveTileState, VariableStore};
 use crate::devices::ack05::{
     ACK05_BLE_HID_SERVICE_UUID, ACK05_BLE_VENDOR_SERVICE_UUID, ACK05_PRODUCT_ID, ACK05_VENDOR_ID,
 };
@@ -10,11 +11,15 @@ use crate::model::{
     default_dock_widget_catalog, DeviceDefinition, DeviceTelemetry,
     DockWidgetKeyDescriptor, DockWidgetKeyTileSnapshot, MacroPadConfig, TransportKind,
 };
+use crate::runtime::AdaptivePollExtension;
 use crate::storage::ConfigStore;
 use crate::transport::{HardwareDeviceInfo, HardwareTransportCommand, HidDeviceFilter, TransportManager};
 use crate::ui::OnboardingState;
 use archipelago_sdk::events::ExtensionEvent;
-use archipelago_sdk::manifest::{Category, ExtensionManifest, ExtensionManifestBuilder, Permission, Surface};
+use archipelago_sdk::manifest::{
+    AttributionItem, Category, ExtensionCredits, ExtensionManifest, ExtensionManifestBuilder,
+    Permission, SourceRepositoryCredit, Surface,
+};
 use archipelago_sdk::sdui::SDUINode;
 use archipelago_sdk::traits::{ArchipelagoExtension, Context, DockWidget};
 use async_trait::async_trait;
@@ -74,11 +79,15 @@ pub struct MacroPadState {
     pub custom_icon_tiles: HashMap<String, Vec<u8>>,
     pub folder_notices: HashMap<String, String>,
     pub last_lcd_frames: HashMap<(String, usize), Vec<u8>>,
+    pub brains: BunDeckEngineManager,
+    pub variables: VariableStore,
+    pub live_tile_states: HashMap<String, LiveTileState>,
 }
 
 impl MacroPadState {
     pub fn new(store: ConfigStore) -> Self {
         let config = store.load_config().unwrap_or_default();
+        let variables = VariableStore::from_map(config.variables.clone());
         let mut registry = DeviceDescriptorRegistry::default();
         if let Ok(learned) = store.load_learned_devices() {
             learned.into_iter().for_each(|dev| registry.register(dev));
@@ -115,7 +124,15 @@ impl MacroPadState {
             custom_icon_tiles: HashMap::new(),
             folder_notices: HashMap::new(),
             last_lcd_frames: HashMap::new(),
+            brains: BunDeckEngineManager::new(),
+            variables,
+            live_tile_states: HashMap::new(),
         }
+    }
+
+    pub fn has_active_runtime_timers(&self) -> bool {
+        self.engines.values().any(ActionEngine::has_pending_timers)
+            || self.dial_pulse_visible.values().any(|&v| v)
     }
 
     pub fn learning_target_device(&self) -> DeviceDefinition {
@@ -206,6 +223,44 @@ impl ArchipelagoExtension for MacroPadExtension {
             .permission(Permission::host("bluetooth").justification("Connects directly to Bluetooth LE macropads without requiring a proprietary dongle."))
             .entrypoint("archipelago-macropad")
             .min_app_version("1.0.0")
+            .credits(ExtensionCredits {
+                based_on: Some(SourceRepositoryCredit {
+                    name: "BunDeck".into(),
+                    repository_url: "https://github.com/mikelgmh/BunDeck".into(),
+                    author: "mikelgmh (Mikel Granero)".into(),
+                    license: "MIT".into(),
+                    notes: Some("Integrates BunDeck's MIT-licensed plugin & automation engine as an opt-in, lazily-loaded headless layer beneath Archipelago MacroPad's AGPL-3.0-or-later hardware & surface runtime, preserving upstream MIT copyright notices.".into()),
+                }),
+                attributions: vec![
+                    AttributionItem {
+                        id: "bundeck".into(),
+                        title: "BunDeck".into(),
+                        author: Some("mikelgmh (Mikel Granero)".into()),
+                        license: Some("MIT".into()),
+                        url: Some("https://github.com/mikelgmh/BunDeck".into()),
+                        summary: "Headless local-first plugin, flow, and variable automation engine folded into MacroPad.".into(),
+                        icon_name: "puzzlepiece.extension".into(),
+                    },
+                    AttributionItem {
+                        id: "archipelago-sdk".into(),
+                        title: "archipelago-sdk".into(),
+                        author: Some("Archipelago Contributors".into()),
+                        license: Some("MIT".into()),
+                        url: None,
+                        summary: "Out-of-process SDUI v2 and hardware IPC SDK.".into(),
+                        icon_name: "shippingbox".into(),
+                    },
+                    AttributionItem {
+                        id: "tokio-serde".into(),
+                        title: "Tokio & Serde".into(),
+                        author: None,
+                        license: Some("MIT / Apache-2.0".into()),
+                        url: None,
+                        summary: "Async runtime and typed serialization for Rust hardware drivers.".into(),
+                        icon_name: "bolt".into(),
+                    },
+                ],
+            })
             .build()
     }
 
@@ -269,6 +324,12 @@ impl ArchipelagoExtension for MacroPadExtension {
     }
 }
 
+impl AdaptivePollExtension for MacroPadExtension {
+    fn is_polling_idle(&self) -> bool {
+        !self.state.has_active_runtime_timers()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -281,6 +342,12 @@ mod tests {
         assert_eq!(manifest.version, env!("CARGO_PKG_VERSION"));
         assert_eq!(manifest.permissions.len(), 3);
         assert!(manifest.permissions.iter().all(|p| !p.justification.is_empty()));
+        let credits = manifest.credits.as_ref().expect("BunDeck credits must be present");
+        let based_on = credits.based_on.as_ref().expect("based_on BunDeck must be present");
+        assert_eq!(based_on.name, "BunDeck");
+        assert_eq!(based_on.repository_url, "https://github.com/mikelgmh/BunDeck");
+        assert_eq!(based_on.license, "MIT");
+        assert!(credits.attributions.iter().any(|a| a.id == "bundeck"));
         assert!(ext.settings_pane().is_some());
         assert!(ext.dock_widget().is_none());
     }

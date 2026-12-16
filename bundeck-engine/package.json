@@ -1,0 +1,7 @@
+{
+  "name": "bundeck-headless-engine",
+  "version": "1.58.0",
+  "description": "Headless BunDeck automation & plugin engine embedded in Archipelago MacroPad (MIT)",
+  "type": "module",
+  "license": "MIT"
+}

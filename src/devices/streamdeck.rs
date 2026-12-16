@@ -1,3 +1,4 @@
+use crate::brains::{resolve_tile_state, LiveTileState};
 use crate::devices::driver::{DeviceDriver, DriverDecodeOutput};
 use crate::devices::streamdeck_render::{
     decode_base64, encode_rgb_tile_jpeg, parse_hex_rgb, render_dock_widget_fallback_jpeg,
@@ -261,6 +262,25 @@ impl DeviceDriver for StreamDeckDriver {
         icon_tiles: &HashMap<String, Vec<u8>>,
         key_number_offset: usize,
     ) -> Vec<(usize, Vec<u8>)> {
+        self.render_lcd_jpegs_with_live_state(
+            bindings,
+            device,
+            previews,
+            icon_tiles,
+            key_number_offset,
+            &HashMap::new(),
+        )
+    }
+
+    fn render_lcd_jpegs_with_live_state(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+        icon_tiles: &HashMap<String, Vec<u8>>,
+        key_number_offset: usize,
+        live_states: &HashMap<String, LiveTileState>,
+    ) -> Vec<(usize, Vec<u8>)> {
         device
             .controls
             .iter()
@@ -342,14 +362,18 @@ impl DeviceDriver for StreamDeckDriver {
                         [0x5A, 0x9C, 0xF8],
                         TileGlyph::None,
                     ),
-                    Some(b) if !matches!(b.primary_action, ActionKind::Disabled) => (
-                        b.custom_label
-                            .clone()
-                            .unwrap_or_else(|| short_action_label(&b.primary_action)),
-                        true,
-                        [0x0D, 0xFD, 0xCA],
-                        TileGlyph::None,
-                    ),
+                    Some(b) if !matches!(b.primary_action, ActionKind::Disabled) => {
+                        let live = resolve_tile_state(live_states, &device.id, &ctrl.id, &b.primary_action);
+                        let text = live
+                            .and_then(|s| s.badge.as_deref().or(s.label.as_deref()))
+                            .map(str::to_string)
+                            .or_else(|| b.custom_label.clone())
+                            .unwrap_or_else(|| short_action_label(&b.primary_action));
+                        let accent = live
+                            .and_then(|s| parse_hex_rgb(s.accent_hex.as_deref()))
+                            .unwrap_or([0x0D, 0xFD, 0xCA]);
+                        (text, true, accent, TileGlyph::None)
+                    }
                     _ => (String::new(), false, [0x22, 0x24, 0x2A], TileGlyph::None),
                 };
                 let jpeg = render_key_tile_with_glyph(self.spec.icon_size_px, &label, key_number_offset + idx + 1, is_bound, accent, glyph);

@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 const MAX_ENCODER_STEPS_PER_PACKET: usize = 16;
+pub const DEFAULT_DOUBLE_TAP_WINDOW_MS: u64 = 280;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FolderFrame {
@@ -27,20 +28,32 @@ struct PendingPress {
     pressed_at_ms: u64,
     hold_fired: bool,
     primary_action: ActionKind,
-    hold_action: ActionKind,
+    hold_action: Option<ActionKind>,
+    double_tap_action: Option<ActionKind>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingShortTap {
+    released_at_ms: u64,
+    action: ActionKind,
 }
 
 /// Per-device mapping engine resolving normalized events into actions, layers,
-/// dual-function tap/hold states, dial modes, nested folders, and per-app profiles.
+/// dual-function tap/hold/double-tap states, dial modes, nested folders, and per-app profiles.
 #[derive(Debug, Default)]
 pub struct ActionEngine {
     pending_presses: HashMap<String, PendingPress>,
+    pending_short_taps: HashMap<String, PendingShortTap>,
+    last_up_ms: HashMap<String, u64>,
     folder_stack: Vec<FolderFrame>,
 }
 
 impl ActionEngine {
     pub fn new() -> Self { Self::default() }
     pub fn pending_count(&self) -> usize { self.pending_presses.len() }
+    pub fn has_pending_timers(&self) -> bool {
+        !self.pending_presses.is_empty() || !self.pending_short_taps.is_empty()
+    }
     pub fn folder_stack(&self) -> &[FolderFrame] { &self.folder_stack }
 
     pub fn current_folder_page(&self) -> usize {
@@ -110,6 +123,8 @@ impl ActionEngine {
         }
         dev_cfg.active_profile_id = target_id;
         self.pending_presses.clear();
+        self.pending_short_taps.clear();
+        self.last_up_ms.clear();
         self.folder_stack.clear();
         true
     }
@@ -123,14 +138,36 @@ impl ActionEngine {
     ) -> Vec<EngineOutcome> {
         if !global_enabled || !dev_cfg.enabled {
             self.pending_presses.clear();
+            self.pending_short_taps.clear();
+            self.last_up_ms.clear();
             return Vec::new();
         }
-        let due: Vec<_> = self.pending_presses.values_mut()
-            .filter(|p| !p.hold_fired && now_ms.saturating_sub(p.pressed_at_ms) >= hold_threshold_ms)
-            .map(|p| { p.hold_fired = true; p.hold_action.clone() })
+        let due_holds: Vec<ActionKind> = self.pending_presses.values_mut()
+            .filter(|p| {
+                !p.hold_fired
+                    && p.hold_action.is_some()
+                    && now_ms.saturating_sub(p.pressed_at_ms) >= hold_threshold_ms
+            })
+            .filter_map(|p| {
+                p.hold_fired = true;
+                p.hold_action.clone()
+            })
             .collect();
+
+        let expired_tap_keys: Vec<String> = self.pending_short_taps
+            .iter()
+            .filter(|(_, t)| now_ms.saturating_sub(t.released_at_ms) >= DEFAULT_DOUBLE_TAP_WINDOW_MS)
+            .map(|(k, _)| k.clone())
+            .collect();
+        let mut due_taps = Vec::with_capacity(expired_tap_keys.len());
+        for k in expired_tap_keys {
+            if let Some(t) = self.pending_short_taps.remove(&k) {
+                due_taps.push(t.action);
+            }
+        }
+
         let mut outcomes = Vec::new();
-        for action in due {
+        for action in due_holds.into_iter().chain(due_taps) {
             self.execute_action(action, dev_cfg, &mut outcomes);
         }
         outcomes
@@ -146,18 +183,22 @@ impl ActionEngine {
     ) -> Vec<EngineOutcome> {
         if !global_enabled || !dev_cfg.enabled {
             self.pending_presses.clear();
+            self.pending_short_taps.clear();
+            self.last_up_ms.clear();
             return Vec::new();
         }
         let mut outcomes = Vec::new();
         match event {
             NormalizedInputEvent::ButtonDown { control_id } => {
+                self.pending_short_taps.remove(control_id);
                 if let Some(binding) = active_binding(dev_cfg, &self.folder_stack, control_id).cloned() {
-                    if let Some(hold_action) = binding.hold_action {
+                    if binding.hold_action.is_some() || binding.double_tap_action.is_some() {
                         self.pending_presses.insert(control_id.clone(), PendingPress {
                             pressed_at_ms: now_ms,
                             hold_fired: false,
                             primary_action: binding.primary_action,
-                            hold_action,
+                            hold_action: binding.hold_action,
+                            double_tap_action: binding.double_tap_action,
                         });
                     } else {
                         self.execute_action(binding.primary_action, dev_cfg, &mut outcomes);
@@ -167,12 +208,28 @@ impl ActionEngine {
             NormalizedInputEvent::ButtonUp { control_id } => {
                 if let Some(p) = self.pending_presses.remove(control_id) {
                     if !p.hold_fired {
-                        let action = if now_ms.saturating_sub(p.pressed_at_ms) >= hold_threshold_ms {
-                            p.hold_action
+                        if let Some(hold_action) = p.hold_action {
+                            if now_ms.saturating_sub(p.pressed_at_ms) >= hold_threshold_ms {
+                                self.last_up_ms.remove(control_id);
+                                self.execute_action(hold_action, dev_cfg, &mut outcomes);
+                                return outcomes;
+                            }
+                        }
+                        if let Some(double_tap_action) = p.double_tap_action {
+                            let prev_up = self.last_up_ms.get(control_id).copied();
+                            if prev_up.is_some_and(|t| now_ms.saturating_sub(t) <= DEFAULT_DOUBLE_TAP_WINDOW_MS) {
+                                self.last_up_ms.remove(control_id);
+                                self.execute_action(double_tap_action, dev_cfg, &mut outcomes);
+                            } else {
+                                self.last_up_ms.insert(control_id.clone(), now_ms);
+                                self.pending_short_taps.insert(control_id.clone(), PendingShortTap {
+                                    released_at_ms: now_ms,
+                                    action: p.primary_action,
+                                });
+                            }
                         } else {
-                            p.primary_action
-                        };
-                        self.execute_action(action, dev_cfg, &mut outcomes);
+                            self.execute_action(p.primary_action, dev_cfg, &mut outcomes);
+                        }
                     }
                 }
             }
@@ -322,6 +379,9 @@ pub fn action_to_ipc(action: &ActionKind) -> Option<(&'static str, Value)> {
         | ActionKind::ToggleKeyMapOverlay
         | ActionKind::ToggleRadialRing
         | ActionKind::ToggleCheatSheet
+        | ActionKind::PluginAction { .. }
+        | ActionKind::Flow { .. }
+        | ActionKind::VariableOp { .. }
         | ActionKind::Disabled => return None,
     })
 }

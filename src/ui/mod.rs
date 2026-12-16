@@ -1,3 +1,4 @@
+pub mod brains_settings;
 pub mod builders;
 pub mod editor;
 pub mod inspector;
@@ -10,7 +11,8 @@ pub mod surfaces;
 
 pub use keymap::{
     attach_battery_telemetry, build_calibration_key_map_node, build_overlay_spec_json,
-    build_profile_key_map_node, short_action_label,
+    build_overlay_spec_json_with_live, build_profile_key_map_node,
+    build_profile_key_map_node_with_live, short_action_label,
 };
 pub use onboarding::OnboardingState;
 pub use settings::{

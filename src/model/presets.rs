@@ -121,6 +121,7 @@ pub fn preset_profile_for_device(preset_id: &str, device: &DeviceDefinition) -> 
             custom_icon: None,
             primary_action: spec.to_action(),
             hold_action: None,
+            double_tap_action: None,
         })
         .collect();
 

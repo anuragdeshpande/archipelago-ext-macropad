@@ -2,7 +2,7 @@ use crate::devices::virtual_pad_blueprint;
 use crate::engine::{active_profile, ActionEngine, EngineOutcome};
 use crate::extension::{MacroPadState, SyncMask};
 use crate::model::{DeviceConfig, DeviceDefinition, NormalizedInputEvent};
-use crate::ui::{attach_battery_telemetry, build_overlay_spec_json};
+use crate::ui::{attach_battery_telemetry, build_overlay_spec_json_with_live};
 use archipelago_sdk::traits::{Context, RingTarget};
 use serde_json::json;
 use std::collections::HashSet;
@@ -102,7 +102,7 @@ impl MacroPadState {
         let active_ids = live_driver.map(|(_, d)| d.active_control_ids()).unwrap_or_default();
         let dial_dir = live_driver.and_then(|(_, d)| d.active_dial_direction());
         let dial_degrees = live_driver.and_then(|(_, d)| d.dial_rotation_degrees());
-        let mut spec = build_overlay_spec_json(
+        let mut spec = build_overlay_spec_json_with_live(
             &dev_def,
             &dev_cfg,
             profile,
@@ -113,6 +113,7 @@ impl MacroPadState {
             self.config.hold_threshold_ms,
             &self.dock_widget_catalog,
             &self.dock_widget_previews,
+            &self.live_tile_states,
         );
         attach_battery_telemetry(&mut spec, battery);
         if self.last_overlay_payload.as_ref() == Some(&spec) {
@@ -221,10 +222,13 @@ impl MacroPadState {
             if matches!(outcome, EngineOutcome::FolderChanged { .. }) {
                 self.editor_folder_stacks.insert((dev_id.to_string(), prof_id.clone()), new_stack.clone());
             }
-            let m = self.dispatch_outcome_for_device(Some(dev_id), outcome, ctx).await;
+            let m = self
+                .dispatch_outcome_with_control(Some(dev_id), Some(ctrl_id), outcome, ctx)
+                .await;
             mask.persist |= m.persist;
             mask.lcd |= m.lcd;
             mask.surfaces |= m.surfaces;
+            mask.overlay |= m.overlay;
         }
         mask
     }

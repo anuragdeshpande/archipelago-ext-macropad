@@ -1,14 +1,16 @@
+use crate::brains::LiveTileState;
 use crate::engine::{active_profile, FolderFrame};
 use crate::learning::{CoverageAuditReport, LearningPhase};
 use crate::model::{
     ControlKind, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
     DockWidgetKeyTileSnapshot, MacroPadConfig,
 };
+use crate::ui::brains_settings::build_brains_section;
 use crate::ui::builders::{btn_group, btn_item, disclosure, opt, picker, section, stack, text_input, toggle};
 use crate::ui::editor::{build_device_subpanel_nodes, build_diagnostics_disclosure};
 use crate::ui::keymap::{
     attach_battery_telemetry, build_calibration_key_map_node, build_device_appearance_node,
-    build_profile_key_map_node, inject_interactive_key_maps,
+    build_profile_key_map_node_with_live, inject_interactive_key_maps,
 };
 use crate::ui::onboarding::{build_calibration_nodes, OnboardingState};
 use archipelago_sdk::sdui::{
@@ -56,6 +58,9 @@ pub struct SettingsRenderState<'a> {
     pub virtual_draft_preset: &'a str,
     pub dock_catalog: &'a [DockWidgetKeyDescriptor],
     pub dock_previews: &'a HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    pub live_tile_states: &'a HashMap<String, LiveTileState>,
+    pub bundeck_status: (bool, usize, usize, Option<&'a str>),
+    pub variable_count: usize,
 }
 
 impl SettingsRenderState<'_> {
@@ -107,6 +112,7 @@ pub fn build_settings_pane(state: &SettingsRenderState<'_>) -> SDUINode {
             children.extend(build_disconnected_sections(state));
         } else {
             children.push(build_devices_list_section(state));
+            children.push(build_brains_card(state));
             children.push(build_preferences_section(state));
         }
     }
@@ -163,8 +169,14 @@ fn build_disconnected_sections(state: &SettingsRenderState<'_>) -> Vec<SDUINode>
         section("virtual_pads_empty_section", "Virtual Macropads", Some("Create unlimited software-only pads that open on screen from the Radial Ring or a global hotkey."), vec![
             build_add_virtual_pad_disclosure(state),
         ]),
+        build_brains_card(state),
         section("offline_tools_section", "Advanced", None, vec![advanced]),
     ]
+}
+
+fn build_brains_card(state: &SettingsRenderState<'_>) -> SDUINode {
+    let (running, plugins, actions, err) = state.bundeck_status;
+    build_brains_section(&state.config.bundeck, running, plugins, actions, err, state.variable_count)
 }
 
 fn build_show_unconfigured_toggle(state: &SettingsRenderState<'_>) -> SDUINode {
@@ -432,7 +444,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
             appearance_nodes.insert(entry.definition.id.clone(), build_device_appearance_node(entry.definition));
             for profile in &entry.device_config.profiles {
                 let fstack = state.folder_stack_for(&entry.definition.id, &profile.id);
-                let mut key_map = build_profile_key_map_node(
+                let mut key_map = build_profile_key_map_node_with_live(
                     entry.definition,
                     profile,
                     &fstack,
@@ -445,6 +457,7 @@ pub fn build_settings_pane_json(state: &SettingsRenderState<'_>) -> Value {
                     state.config.hold_threshold_ms,
                     state.dock_catalog,
                     state.dock_previews,
+                    state.live_tile_states,
                 );
                 attach_battery_telemetry(&mut key_map, entry.battery_percent.map(|p| (p, entry.is_charging)));
                 maps.insert(format!("{}:{}", entry.definition.id, profile.id), key_map);

@@ -2,6 +2,7 @@ use crate::model::{
     ActionKind, ControlBinding, DockWidgetKeyDescriptor, DockWidgetTabDescriptor, MediaCommand,
     MouseOperation, SystemOperation,
 };
+use crate::ui::brains_settings::build_brains_action_config_nodes;
 use crate::ui::builders::{opt, picker, text_input};
 use crate::ui::keymap::{short_action_label, InteractiveKeyMapPopoverTab};
 use archipelago_sdk::sdui::{
@@ -30,6 +31,9 @@ fn action_kind_id(action: &ActionKind) -> &'static str {
         ActionKind::ToggleRadialRing => "toggle_ring",
         ActionKind::Macro { .. } => "macro",
         ActionKind::DockWidget { .. } => "dock_widget",
+        ActionKind::PluginAction { .. } => "plugin_action",
+        ActionKind::Flow { .. } => "flow",
+        ActionKind::VariableOp { .. } => "variable",
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "disabled",
     }
 }
@@ -52,6 +56,9 @@ fn build_action_config_nodes(
         ("mouse", "Mouse Action"),
         ("system", "System Action"),
         ("dock_widget", "Dock Widget / Tab"),
+        ("plugin_action", "BunDeck Plugin Action"),
+        ("flow", "Automation Flow"),
+        ("variable", "Automation Variable"),
         ("launch_app", "Launch Application"),
         ("open_url", "Open URL"),
         ("toggle_overlay", "Toggle On-Screen Pad Overlay"),
@@ -253,6 +260,14 @@ fn build_action_config_nodes(
                 }
             }
         }
+        ActionKind::PluginAction { .. }
+        | ActionKind::Flow { .. }
+        | ActionKind::VariableOp { .. } => {
+            nodes.extend(build_brains_action_config_nodes(
+                &pscope(dev_id, prof_id, ctrl_id, prefix),
+                action,
+            ));
+        }
         _ => {}
     }
 
@@ -311,6 +326,7 @@ pub fn build_control_popover_tabs(
     let custom_icon = binding.and_then(|b| b.custom_icon.as_deref());
     let primary = binding.map(|b| &b.primary_action).unwrap_or(&ActionKind::Disabled);
     let hold_action = binding.and_then(|b| b.hold_action.as_ref()).unwrap_or(&ActionKind::Disabled);
+    let double_tap_action = binding.and_then(|b| b.double_tap_action.as_ref()).unwrap_or(&ActionKind::Disabled);
 
     let (name_label, name_value, name_placeholder, name_action_id) = match primary {
         ActionKind::OpenFolder { name, .. } => ("Folder Name", name.as_str(), "e.g. Media", "folder_name"),
@@ -343,6 +359,7 @@ pub fn build_control_popover_tabs(
     }
 
     let mut dual_nodes = build_action_config_nodes(dev_id, prof_id, &ctrl.id, "hold", "Hold Action", hold_action, false, has_rotary, dock_catalog);
+    dual_nodes.extend(build_action_config_nodes(dev_id, prof_id, &ctrl.id, "double_tap", "Double Tap Action", double_tap_action, false, has_rotary, dock_catalog));
     dual_nodes.push(SDUINode::Stepper(StepperNode {
         id: pscope(dev_id, prof_id, &ctrl.id, "hold_threshold_stepper"),
         label: "Hold Threshold".into(),

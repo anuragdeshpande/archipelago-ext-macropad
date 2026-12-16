@@ -96,6 +96,7 @@ impl MacroPadState {
                     custom_icon: None,
                     primary_action: ActionKind::FolderBack,
                     hold_action: None,
+                    double_tap_action: None,
                 }],
             });
             new_idx = folder.pages.len().saturating_sub(1);
@@ -204,6 +205,7 @@ impl MacroPadState {
                             custom_icon: None,
                             primary_action: needed,
                             hold_action: None,
+                            double_tap_action: None,
                         });
                     }
                 }

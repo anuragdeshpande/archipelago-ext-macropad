@@ -195,6 +195,7 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
         custom_icon: None,
         primary_action: ActionKind::Shortcut { key: "b".into(), modifiers: vec!["command".into()] },
         hold_action: None,
+    double_tap_action: None,
     }];
     let render_cmds = mk2.render_bindings_commands("sd-1", &root_bindings, &streamdeck_mk2_blueprint());
     assert!(render_cmds.len() >= 15);
@@ -212,6 +213,7 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
             custom_icon: None,
             primary_action: ActionKind::FolderBack,
             hold_action: None,
+        double_tap_action: None,
         },
         ControlBinding {
             control_id: "k2".into(),
@@ -219,6 +221,7 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
             custom_icon: None,
             primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Audio".into() },
             hold_action: None,
+        double_tap_action: None,
         },
     ];
     let folder_cmds = mk2.render_bindings_commands("sd-1", &folder_bindings, &streamdeck_mk2_blueprint());
@@ -267,6 +270,7 @@ fn streamdeck_driver_resets_wakes_renders_real_baseline_jpeg_and_decodes_both_fo
             tab_id: Some("ram".into()),
         },
         hold_action: None,
+    double_tap_action: None,
     }];
     let slots = mk2.render_lcd_jpegs(&dock_bindings, &streamdeck_mk2_blueprint(), &previews);
     assert_eq!(slots.len(), 15);

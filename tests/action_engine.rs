@@ -34,6 +34,7 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
                 modifiers: vec!["command".into()],
             },
             hold_action: None,
+        double_tap_action: None,
         },
         ControlBinding {
             control_id: "k6".into(),
@@ -41,6 +42,7 @@ fn tap_vs_hold_threshold_and_zero_latency_dispatch() {
             custom_icon: None,
             primary_action: ActionKind::MediaControl { command: MediaCommand::PlayPause },
             hold_action: Some(ActionKind::MediaControl { command: MediaCommand::Mute }),
+        double_tap_action: None,
         },
     ];
 
@@ -124,6 +126,7 @@ fn dial_cycling_and_per_app_profile_switching_with_rotation() {
             custom_icon: None,
             primary_action: ActionKind::SwitchDialMode { target_mode_id: None },
             hold_action: None,
+        double_tap_action: None,
         },
     ];
     let mut xcode = preset_profile_for_device("xcode", &bp).unwrap();
@@ -254,21 +257,22 @@ fn unlimited_nested_folders_and_app_name_profile_matching() {
             custom_icon: None,
             primary_action: ActionKind::OpenFolder { folder_id: "f1".into(), name: "Level 1".into() },
             hold_action: None,
+        double_tap_action: None,
         });
         root_profile.folders.insert("f1".into(), FolderDefinition::with_single_page(
             "f1",
             "Level 1",
             vec![
-                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
-                ControlBinding { control_id: "k3".into(), custom_label: Some("Level 2".into()), custom_icon: None, primary_action: ActionKind::OpenFolder { folder_id: "f2".into(), name: "Level 2".into() }, hold_action: None },
+                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None, double_tap_action: None },
+                ControlBinding { control_id: "k3".into(), custom_label: Some("Level 2".into()), custom_icon: None, primary_action: ActionKind::OpenFolder { folder_id: "f2".into(), name: "Level 2".into() }, hold_action: None, double_tap_action: None },
             ],
         ));
         root_profile.folders.insert("f2".into(), FolderDefinition::with_single_page(
             "f2",
             "Level 2",
             vec![
-                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None },
-                ControlBinding { control_id: "k4".into(), custom_label: Some("Deep Mute".into()), custom_icon: None, primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None },
+                ControlBinding { control_id: "k1".into(), custom_label: Some("Back".into()), custom_icon: None, primary_action: ActionKind::FolderBack, hold_action: None, double_tap_action: None },
+                ControlBinding { control_id: "k4".into(), custom_label: Some("Deep Mute".into()), custom_icon: None, primary_action: ActionKind::MediaControl { command: MediaCommand::Mute }, hold_action: None, double_tap_action: None },
             ],
         ));
     }
@@ -313,6 +317,7 @@ fn toggle_overlay_and_ring_actions_work_via_button_and_touch_tap() {
         custom_icon: None,
         primary_action: ActionKind::ToggleKeyMapOverlay,
         hold_action: Some(ActionKind::ToggleRadialRing),
+    double_tap_action: None,
     });
 
     let mut engine = ActionEngine::new();
@@ -368,6 +373,7 @@ fn dock_widget_action_serialization_dispatch_and_live_preview_state() {
             custom_icon: None,
             primary_action: action,
             hold_action: None,
+        double_tap_action: None,
         });
     }
     let subs = state.collect_dock_widget_subscription_keys();

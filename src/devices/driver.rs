@@ -1,3 +1,4 @@
+use crate::brains::LiveTileState;
 use crate::model::{
     ControlBinding, DeviceDefinition, DockWidgetKeyTileSnapshot, NormalizedInputEvent, TransportKind,
 };
@@ -106,6 +107,19 @@ pub trait DeviceDriver: Send + Sync {
         _key_number_offset: usize,
     ) -> Vec<(usize, Vec<u8>)> {
         self.render_lcd_jpegs_with_icons(bindings, device, previews, icon_tiles)
+    }
+
+    /// Renders `(slot_index, jpeg_bytes)` including live plugin/variable tile overrides.
+    fn render_lcd_jpegs_with_live_state(
+        &self,
+        bindings: &[ControlBinding],
+        device: &DeviceDefinition,
+        previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+        icon_tiles: &HashMap<String, Vec<u8>>,
+        key_number_offset: usize,
+        _live_states: &HashMap<String, LiveTileState>,
+    ) -> Vec<(usize, Vec<u8>)> {
+        self.render_lcd_jpegs_with_context(bindings, device, previews, icon_tiles, key_number_offset)
     }
 
     /// Packetizes a single LCD slot's JPEG bytes into transport HID output commands.

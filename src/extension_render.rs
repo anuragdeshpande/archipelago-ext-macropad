@@ -155,6 +155,9 @@ impl MacroPadState {
             virtual_draft_preset: &self.draft_virtual_pad.1,
             dock_catalog: &self.dock_widget_catalog,
             dock_previews: &self.dock_widget_previews,
+            live_tile_states: &self.live_tile_states,
+            bundeck_status: self.brains.status_snapshot(),
+            variable_count: self.variables.all().len(),
         })
     }
 
@@ -319,6 +322,21 @@ impl MacroPadState {
             "dock_widget" => ActionKind::DockWidget {
                 widget_id: "archipelago.perfMonitor".into(),
                 tab_id: Some("cpu".into()),
+            },
+            "plugin_action" => ActionKind::PluginAction {
+                provider: "bundeck".into(),
+                action_type: "http.http".into(),
+                parameters: json!({ "url": "http://127.0.0.1", "method": "GET" }),
+            },
+            "flow" => ActionKind::Flow {
+                steps: vec![crate::brains::NativeFlowNode::ToggleVar {
+                    name: "deckToggle".into(),
+                }],
+            },
+            "variable" => ActionKind::VariableOp {
+                name: "deckToggle".into(),
+                operation: crate::brains::VariableOperation::Toggle,
+                value: None,
             },
             _ => ActionKind::Disabled,
         }

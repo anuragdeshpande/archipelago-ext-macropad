@@ -64,12 +64,13 @@ impl MacroPadState {
             let btn_count = bp.controls.iter().filter(|c| c.kind == crate::model::ControlKind::Button).count().max(1);
             let key_number_offset = fstack.last().map(|f| f.page_index * btn_count).unwrap_or(0);
             if let Some(bindings) = active_bindings(dev_cfg, fstack) {
-                let slots = drv.render_lcd_jpegs_with_context(
+                let slots = drv.render_lcd_jpegs_with_live_state(
                     bindings,
                     &bp,
                     &self.dock_widget_previews,
                     &self.custom_icon_tiles,
                     key_number_offset,
+                    &self.live_tile_states,
                 );
                 let mut cmds = Vec::new();
                 for (slot_idx, jpeg) in slots {
@@ -136,8 +137,13 @@ impl MacroPadState {
                 mask.persist |= m.persist;
                 mask.lcd |= m.lcd;
                 mask.surfaces |= m.surfaces;
+                mask.overlay |= m.overlay;
             }
         }
+        let _ = self
+            .brains
+            .maybe_idle_shutdown(now_ms, self.config.bundeck.idle_shutdown_secs)
+            .await;
         mask
     }
 
@@ -390,11 +396,14 @@ impl MacroPadState {
             let engine = self.engines.entry(device_key.to_string()).or_default();
             let mut all = Vec::new();
             for norm_ev in &decoded.events {
-                all.extend(engine.handle_event(norm_ev, now_ms, global_enabled, hold_ms, dev_cfg));
+                let ev_ctrl = norm_ev.control_id().to_string();
+                for out in engine.handle_event(norm_ev, now_ms, global_enabled, hold_ms, dev_cfg) {
+                    all.push((ev_ctrl.clone(), out));
+                }
             }
             (all, engine.folder_stack().to_vec())
         };
-        for outcome in outcomes {
+        for (ev_ctrl, outcome) in outcomes {
             if matches!(outcome, EngineOutcome::FolderChanged { .. }) {
                 if let Some(dev_cfg) = self.config.devices.get(&bp.id) {
                     if let Some(p) = crate::engine::active_profile(dev_cfg) {
@@ -402,10 +411,13 @@ impl MacroPadState {
                     }
                 }
             }
-            let m = self.dispatch_outcome_for_device(Some(&bp.id), outcome, ctx).await;
+            let m = self
+                .dispatch_outcome_with_control(Some(&bp.id), Some(&ev_ctrl), outcome, ctx)
+                .await;
             mask.persist |= m.persist;
             mask.lcd |= m.lcd;
             mask.surfaces |= m.surfaces;
+            mask.overlay |= m.overlay;
         }
         mask
     }
@@ -420,8 +432,26 @@ impl MacroPadState {
         outcome: EngineOutcome,
         ctx: &Context,
     ) -> SyncMask {
+        self.dispatch_outcome_with_control(dev_id, None, outcome, ctx).await
+    }
+
+    pub async fn dispatch_outcome_with_control(
+        &mut self,
+        dev_id: Option<&str>,
+        ctrl_id: Option<&str>,
+        outcome: EngineOutcome,
+        ctx: &Context,
+    ) -> SyncMask {
         match outcome {
             EngineOutcome::DispatchAction(action) => {
+                if matches!(
+                    action,
+                    crate::model::ActionKind::PluginAction { .. }
+                        | crate::model::ActionKind::Flow { .. }
+                        | crate::model::ActionKind::VariableOp { .. }
+                ) {
+                    return self.dispatch_brains_action(dev_id, ctrl_id, action, ctx).await;
+                }
                 self.log_trace(format!("ACTION {action:?}"));
                 if let Some((method, payload)) = crate::engine::action_to_ipc(&action) {
                     ctx.send_raw_event(method, payload).await;

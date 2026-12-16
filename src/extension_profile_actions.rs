@@ -68,6 +68,9 @@ impl MacroPadState {
             "hold_shortcut" => self.mutate_profile_binding(&dev_def, prof_id, ctrl_id, |b, _| {
                 b.hold_action = (!matches!(action, ActionKind::Disabled)).then_some(action);
             }),
+            "double_tap_shortcut" => self.mutate_profile_binding(&dev_def, prof_id, ctrl_id, |b, _| {
+                b.double_tap_action = (!matches!(action, ActionKind::Disabled)).then_some(action);
+            }),
             "dial_cw_shortcut" => self.mutate_dial_action(&dev_def, prof_id, true, action),
             "dial_ccw_shortcut" => self.mutate_dial_action(&dev_def, prof_id, false, action),
             _ => SyncMask::NONE,
@@ -282,6 +285,13 @@ impl MacroPadState {
                     update_target_str(a, &txt);
                 });
             }
+            (field @ ("plugin_type" | "plugin_params" | "var_name" | "var_op" | "var_val" | "flow_json"), Some(raw)) => {
+                let mut changed = false;
+                let mask = self.mutate_slot_action(dev_def, prof_id, ctrl_id, slot, |a| {
+                    changed = crate::extension_brains::apply_brains_slot_field(a, field, raw);
+                });
+                return if changed { mask } else { SyncMask::NONE };
+            }
             _ => return SyncMask::NONE,
         };
         if self.guard_slot_back(&dev_def.id, prof_id, ctrl_id, slot, Some(&new_action)) {
@@ -291,6 +301,9 @@ impl MacroPadState {
             "primary" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| b.primary_action = new_action),
             "hold" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
                 b.hold_action = (!matches!(new_action, ActionKind::Disabled)).then_some(new_action);
+            }),
+            "double_tap" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
+                b.double_tap_action = (!matches!(new_action, ActionKind::Disabled)).then_some(new_action);
             }),
             "dial_cw" => self.mutate_dial_action(dev_def, prof_id, true, new_action),
             "dial_ccw" => self.mutate_dial_action(dev_def, prof_id, false, new_action),
@@ -321,6 +334,7 @@ impl MacroPadState {
                         custom_icon: None,
                         primary_action: ActionKind::FolderBack,
                         hold_action: None,
+                        double_tap_action: None,
                     }],
                 ),
             );
@@ -365,6 +379,7 @@ impl MacroPadState {
                     custom_icon: None,
                     primary_action: ActionKind::Disabled,
                     hold_action: None,
+                    double_tap_action: None,
                 };
                 mutator(&mut b, &mut folders);
                 list.push(b);
@@ -398,6 +413,9 @@ impl MacroPadState {
             "hold" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
                 if let Some(ref mut h) = b.hold_action { updater(h); }
             }),
+            "double_tap" => self.mutate_profile_binding(dev_def, prof_id, ctrl_id, |b, _| {
+                if let Some(ref mut d) = b.double_tap_action { updater(d); }
+            }),
             "dial_cw" | "dial_ccw" => {
                 let cfg = self.config.ensure_device_config(dev_def);
                 let Some(p) = cfg.profiles.iter_mut().find(|p| p.id == prof_id) else { return SyncMask::NONE; };
@@ -426,7 +444,7 @@ impl MacroPadState {
 }
 
 fn split_prefix_field(op: &str) -> Option<(&str, &str)> {
-    for prefix in ["dial_ccw_", "dial_cw_", "primary_", "hold_"] {
+    for prefix in ["double_tap_", "dial_ccw_", "dial_cw_", "primary_", "hold_"] {
         if let Some(field) = op.strip_prefix(prefix) {
             return Some((&prefix[..prefix.len() - 1], field));
         }

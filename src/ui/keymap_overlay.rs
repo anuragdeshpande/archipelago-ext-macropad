@@ -1,11 +1,12 @@
+use crate::brains::LiveTileState;
 use crate::engine::FolderFrame;
 use crate::model::{
     ActionKind, AppProfile, ControlKind, DeviceConfig, DeviceDefinition, DockWidgetKeyDescriptor,
     DockWidgetKeyTileSnapshot,
 };
 use crate::ui::keymap::{
-    build_profile_key_map_payload, chassis_style_for, default_geometry, InteractiveKeyMapControl,
-    InteractiveKeyMapPayload,
+    build_profile_key_map_payload_with_live, chassis_style_for, default_geometry,
+    InteractiveKeyMapControl, InteractiveKeyMapPayload,
 };
 use serde_json::Value;
 use std::collections::HashMap;
@@ -130,7 +131,36 @@ pub fn build_overlay_spec_json(
     dock_catalog: &[DockWidgetKeyDescriptor],
     dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
 ) -> Value {
-    let mut payload = build_profile_key_map_payload(
+    build_overlay_spec_json_with_live(
+        device,
+        device_config,
+        profile,
+        folder_stack,
+        active_control_ids,
+        active_dial_direction,
+        dial_rotation_degrees,
+        hold_threshold_ms,
+        dock_catalog,
+        dock_previews,
+        &HashMap::new(),
+    )
+}
+
+/// Builds `set_keymap_overlay` payload with live plugin/variable tile feedback applied.
+pub fn build_overlay_spec_json_with_live(
+    device: &DeviceDefinition,
+    device_config: &DeviceConfig,
+    profile: &AppProfile,
+    folder_stack: &[FolderFrame],
+    active_control_ids: &[String],
+    active_dial_direction: Option<&str>,
+    dial_rotation_degrees: Option<f64>,
+    hold_threshold_ms: u64,
+    dock_catalog: &[DockWidgetKeyDescriptor],
+    dock_previews: &HashMap<(String, Option<String>), DockWidgetKeyTileSnapshot>,
+    live_tile_states: &HashMap<String, LiveTileState>,
+) -> Value {
+    let mut payload = build_profile_key_map_payload_with_live(
         device,
         profile,
         folder_stack,
@@ -145,6 +175,7 @@ pub fn build_overlay_spec_json(
         &format!("overlay_trigger:{}", device.id),
         dock_catalog,
         dock_previews,
+        live_tile_states,
     );
     payload.title = None;
     payload.subtitle = None;
@@ -232,6 +263,9 @@ pub fn short_action_label(action: &ActionKind) -> String {
                 widget_id.rsplit('.').next().unwrap_or(widget_id).into()
             }
         }
+        ActionKind::PluginAction { action_type, .. } => action_type.clone(),
+        ActionKind::Flow { steps } => format!("Flow ({})", steps.len()),
+        ActionKind::VariableOp { name, .. } => format!("Var {name}"),
         ActionKind::ToggleCheatSheet | ActionKind::Disabled => "Unassigned".into(),
     }
 }

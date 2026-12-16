@@ -1,7 +1,9 @@
+use crate::brains::{BunDeckEngineConfig, NativeFlowNode, VariableOperation};
 use crate::devices::VirtualPadDefinition;
 use crate::model::presets::default_clean_global_profile;
 use crate::model::{ControlKind, DeviceDefinition};
 use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 fn default_schema_version() -> u32 {
@@ -69,7 +71,28 @@ pub enum ActionKind {
         #[serde(default)]
         tab_id: Option<String>,
     },
+    PluginAction {
+        #[serde(default = "default_plugin_provider")]
+        provider: String,
+        action_type: String,
+        #[serde(default)]
+        parameters: Value,
+    },
+    Flow {
+        #[serde(default)]
+        steps: Vec<NativeFlowNode>,
+    },
+    VariableOp {
+        name: String,
+        operation: VariableOperation,
+        #[serde(default)]
+        value: Option<Value>,
+    },
     Disabled,
+}
+
+fn default_plugin_provider() -> String {
+    "bundeck".to_string()
 }
 
 /// One horizontal page of key bindings inside a macro-folder.
@@ -220,7 +243,7 @@ pub enum SystemOperation {
     DisplayBrightnessDown,
 }
 
-/// Binding attached to a single physical control, supporting optional dual-function tap/hold.
+/// Binding attached to a single physical control, supporting tap, hold, and optional double-tap.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ControlBinding {
     pub control_id: String,
@@ -229,6 +252,8 @@ pub struct ControlBinding {
     pub custom_icon: Option<String>,
     pub primary_action: ActionKind,
     pub hold_action: Option<ActionKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub double_tap_action: Option<ActionKind>,
 }
 
 /// Edge placement for an on-screen macropad overlay's custom pad name.
@@ -373,6 +398,10 @@ pub struct MacroPadConfig {
     pub virtual_pads: Vec<VirtualPadDefinition>,
     #[serde(default)]
     pub devices: BTreeMap<String, DeviceConfig>,
+    #[serde(default)]
+    pub bundeck: BunDeckEngineConfig,
+    #[serde(default)]
+    pub variables: BTreeMap<String, Value>,
 }
 
 impl Default for MacroPadConfig {
@@ -387,6 +416,8 @@ impl Default for MacroPadConfig {
             onboarding_completed: false,
             virtual_pads: Vec::new(),
             devices: BTreeMap::new(),
+            bundeck: BunDeckEngineConfig::default(),
+            variables: BTreeMap::new(),
         }
     }
 }

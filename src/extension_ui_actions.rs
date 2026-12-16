@@ -22,6 +22,9 @@ pub fn parse_device_action(action_id: &str) -> Option<(&str, &str)> {
 
 impl MacroPadState {
     pub async fn handle_value_changed(&mut self, action_id: &str, value: Value, ctx: &Context) -> SyncMask {
+        if let Some(mask) = self.handle_brains_value_changed(action_id, &value, ctx).await {
+            return mask;
+        }
         if let Some((dev_id, sub)) = parse_device_action(action_id) {
             if let Some((prof_id, tail)) = parse_profile_scope(sub) {
                 return self.handle_profile_value(dev_id, prof_id, tail, &value);
@@ -32,8 +35,11 @@ impl MacroPadState {
             "enable_toggle" => {
                 if let Some(v) = value.as_bool() {
                     self.config.enabled = v;
-                    if !v && self.active_overlay_device_id.take().is_some() {
-                        self.clear_keymap_overlay(ctx).await;
+                    if !v {
+                        self.brains.shutdown().await;
+                        if self.active_overlay_device_id.take().is_some() {
+                            self.clear_keymap_overlay(ctx).await;
+                        }
                     }
                     return SyncMask::ALL;
                 }
@@ -72,6 +78,10 @@ impl MacroPadState {
                 if let Some(raw) = value.as_str() {
                     match self.store.import_config_json(raw) {
                         Ok(imported) => {
+                            self.variables = crate::brains::VariableStore::from_map(imported.variables.clone());
+                            if !imported.enabled || !imported.bundeck.enabled {
+                                self.brains.shutdown().await;
+                            }
                             self.config = imported;
                             self.exported_json_preview = None;
                             self.log_trace("CONFIG imported from JSON");
@@ -175,6 +185,9 @@ impl MacroPadState {
 
     pub async fn handle_button_clicked(&mut self, action_id: &str, ctx: &Context) -> SyncMask {
         if let Some(mask) = self.handle_overlay_button_clicked(action_id, ctx).await {
+            return mask;
+        }
+        if let Some(mask) = self.handle_brains_button_clicked(action_id).await {
             return mask;
         }
         if let Some((dev_id, sub)) = parse_device_action(action_id) {
