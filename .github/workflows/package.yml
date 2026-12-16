@@ -183,6 +183,8 @@ jobs:
           cat dist/store-release-metadata.json
 
       - name: Upload Store package artifacts
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: archipelago-store-package-${{ steps.manifest.outputs.slug }}-${{ steps.manifest.outputs.version }}
@@ -203,10 +205,28 @@ jobs:
       attestations: write
     steps:
       - name: Download Store package artifacts
+        continue-on-error: true
         uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           name: archipelago-store-package-${{ needs.build-and-package.outputs.ext_slug }}-${{ needs.build-and-package.outputs.ext_version }}
           path: dist
+
+      - name: Verify staged release package integrity
+        env:
+          ARCHIVE: ${{ needs.build-and-package.outputs.archive }}
+          EXPECTED_SHA256: ${{ needs.build-and-package.outputs.sha256 }}
+        run: |
+          for file in "dist/${ARCHIVE}" "dist/${ARCHIVE}.sha256" "dist/store-release-metadata.json"; do
+            if [ ! -f "$file" ]; then
+              echo "::error::Missing staged release file: $file"
+              exit 1
+            fi
+          done
+          ACTUAL_SHA256="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::SHA-256 mismatch for dist/${ARCHIVE}: expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}"
+            exit 1
+          fi
 
       - name: Attest build provenance (public repos)
         if: github.event.repository.private == false
