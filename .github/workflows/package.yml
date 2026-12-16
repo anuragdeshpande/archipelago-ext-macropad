@@ -186,6 +186,7 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: archipelago-store-package-${{ steps.manifest.outputs.slug }}-${{ steps.manifest.outputs.version }}
+          retention-days: 5
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
