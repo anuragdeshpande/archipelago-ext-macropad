@@ -238,8 +238,8 @@ jobs:
 
       - name: Publish GitHub Release
         env:
-          TARGET_REPO: ${{ needs.build-and-package.outputs.target_repo }}
-          RELEASE_TAG: ${{ needs.build-and-package.outputs.release_tag }}
+          TARGET_REPO: ${{ github.repository }}
+          RELEASE_TAG: v${{ needs.build-and-package.outputs.ext_version }}
           EXT_NAME: ${{ needs.build-and-package.outputs.ext_name }}
           EXT_VERSION: ${{ needs.build-and-package.outputs.ext_version }}
           ARCHIVE: ${{ needs.build-and-package.outputs.archive }}
