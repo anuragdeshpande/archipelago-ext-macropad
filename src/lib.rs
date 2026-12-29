@@ -5,6 +5,7 @@ pub mod extension;
 pub mod extension_brains;
 pub mod extension_folder_actions;
 pub mod extension_hardware;
+pub mod extension_hardware_dispatch;
 pub mod extension_overlay;
 pub mod extension_profile_actions;
 pub mod extension_ui_actions;

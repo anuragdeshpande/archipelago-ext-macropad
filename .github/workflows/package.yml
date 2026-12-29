@@ -133,7 +133,9 @@ jobs:
           rm -rf dist/stage/bundeck-engine
           cp -R bundeck-engine dist/stage/bundeck-engine
           find dist/stage/bundeck-engine -name '*.test.ts' -delete
-          tar -czf "dist/${ARCHIVE}" -C dist/stage "${EXEC}" extension-manifest.json NOTICE bundeck-engine
+          STAGE_FILES=("${EXEC}" extension-manifest.json NOTICE bundeck-engine)
+          if [ -f security-validation-report.json ]; then cp security-validation-report.json dist/stage/security-validation-report.json; STAGE_FILES+=(security-validation-report.json); fi
+          tar -czf "dist/${ARCHIVE}" -C dist/stage "${STAGE_FILES[@]}"
 
           SHA256="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
           SIZE_BYTES="$(stat -f%z "dist/${ARCHIVE}")"

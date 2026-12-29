@@ -1,11 +1,11 @@
 {
   "extensionId": "com.archipelago.macropad",
   "name": "MacroPad",
-  "version": "0.6.0",
+  "version": "0.8.1",
   "runtime": "Rust",
   "repoName": "archipelago-ext-macropad",
-  "gitCommit": "f8866e6",
-  "generatedAt": "2026-12-26T20:25:06Z",
+  "gitCommit": "3d294e7",
+  "generatedAt": "2026-12-29T16:56:48Z",
   "overallScore": 9.5,
   "baselineOverallScore": 4.4,
   "passedChecks": 7,
@@ -233,10 +233,10 @@
       ],
       "command": "cargo test --locked",
       "status": "passed",
-      "passedCount": 32,
+      "passedCount": 38,
       "failedCount": 0,
-      "durationSeconds": 3.26,
-      "summary": "32 passed, 0 failed (conformance present).",
+      "durationSeconds": 38.42,
+      "summary": "38 passed, 0 failed (conformance present).",
       "whatItMeans": "Runs extension unit tests plus adversarial boundary security conformance tests."
     },
     {
@@ -326,10 +326,10 @@
       ],
       "command": "verify all .rs/.swift files <=500 lines and zero Swift `as!` casts",
       "status": "passed",
-      "passedCount": 50,
+      "passedCount": 61,
       "failedCount": 0,
-      "durationSeconds": 0.15,
-      "summary": "50 source/test files <=500L, 0 `as!` force casts.",
+      "durationSeconds": 0.21,
+      "summary": "61 source/test files <=500L, 0 `as!` force casts.",
       "whatItMeans": "Prevents monolithic extension files and crash-prone Swift force casts."
     }
   ],
@@ -370,6 +370,22 @@
       "id": "ext-run-1798316706-f8866e6",
       "timestamp": "2026-12-26T20:25:06Z",
       "gitCommit": "f8866e6",
+      "label": "Manual Extension Security Audit",
+      "overallScore": 9.5,
+      "passedChecks": 7,
+      "totalChecks": 7,
+      "pillarScores": {
+        "openssf": 9.5,
+        "cloudflare": 9.6,
+        "apple_hig": 9.4,
+        "architecture": 9.5,
+        "compiler_hardening": 9.6
+      }
+    },
+    {
+      "id": "ext-run-1798563408-3d294e7",
+      "timestamp": "2026-12-29T16:56:48Z",
+      "gitCommit": "3d294e7",
       "label": "Manual Extension Security Audit",
       "overallScore": 9.5,
       "passedChecks": 7,
