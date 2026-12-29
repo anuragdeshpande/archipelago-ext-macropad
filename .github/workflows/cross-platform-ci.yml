@@ -14,6 +14,9 @@ jobs:
     if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macOS, ARM64]
     # Add a [self-hosted, Windows, X64] job here once win-archipelago-ext-macropad is registered.
+    permissions:
+      contents: read
+      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -30,13 +33,32 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: macOS-cargo-ci-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: macOS-cargo-ci-reg-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            macOS-cargo-ci-
+            macOS-cargo-ci-reg-v1-
 
       - name: Run unit tests
         run: cargo test --verbose --locked
 
       - name: Build release binary
         run: cargo build --release --locked
+
+      - name: Prune old artifacts & clean local runner workspace
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/ci/prune_github_artifacts.py ]; then
+            python3 -B scripts/ci/prune_github_artifacts.py \
+              --repo "${{ github.repository }}" \
+              --keep 2 \
+              --max-total-mb 50 \
+              --prune-tag-caches \
+              --keep-tag-caches 1 || true
+          fi
+          rm -rf dist target/debug .build/debug target-linux-x64 2>/dev/null || true
+          if [ -d target ]; then
+            find target -maxdepth 3 -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
+          fi

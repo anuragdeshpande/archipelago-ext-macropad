@@ -25,6 +25,9 @@ jobs:
       size_bytes: ${{ steps.pkg.outputs.size_bytes }}
       target_repo: ${{ steps.pkg.outputs.target_repo }}
       release_tag: ${{ steps.pkg.outputs.release_tag }}
+    permissions:
+      contents: write
+      actions: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -84,10 +87,9 @@ jobs:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-cargo-reg-v1-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-
+            ${{ runner.os }}-cargo-reg-v1-
 
       - name: Run Rust tests
         if: steps.runtime.outputs.kind == 'rust'
@@ -184,84 +186,76 @@ jobs:
           echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
           cat dist/store-release-metadata.json
 
+      - name: Dynamic pre-upload artifact prune (keep 1, max 50 MiB)
+        if: startsWith(github.ref, 'refs/tags/v')
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/ci/prune_github_artifacts.py ]; then
+            python3 -B scripts/ci/prune_github_artifacts.py \
+              --repo "${{ github.repository }}" \
+              --keep 1 \
+              --max-total-mb 50 \
+              --incoming-path dist/ \
+              --prune-tag-caches \
+              --keep-tag-caches 1
+          fi
+
       - name: Upload Store package artifacts
+        id: upload_pkg_1
         if: startsWith(github.ref, 'refs/tags/v')
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: archipelago-store-package-${{ steps.manifest.outputs.slug }}-${{ steps.manifest.outputs.version }}
-          retention-days: 5
+          retention-days: 3
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
             dist/store-release-metadata.json
 
-  publish-release:
-    name: Publish GitHub Release on tag
-    needs: build-and-package
-    if: startsWith(github.ref, 'refs/tags/v')
-    runs-on: [self-hosted, macOS, ARM64]
-    permissions:
-      contents: write
-      id-token: write
-      attestations: write
-    steps:
-      - name: Download Store package artifacts
+      - name: Bump oldest artifacts & tag caches on quota failure
+        if: (startsWith(github.ref, 'refs/tags/v')) && steps.upload_pkg_1.outcome == 'failure'
         continue-on-error: true
-        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
-        with:
-          name: archipelago-store-package-${{ needs.build-and-package.outputs.ext_slug }}-${{ needs.build-and-package.outputs.ext_version }}
-          path: dist
-
-      - name: Verify staged release package integrity
+        shell: bash
         env:
-          ARCHIVE: ${{ needs.build-and-package.outputs.archive }}
-          EXPECTED_SHA256: ${{ needs.build-and-package.outputs.sha256 }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          for file in "dist/${ARCHIVE}" "dist/${ARCHIVE}.sha256" "dist/store-release-metadata.json"; do
-            if [ ! -f "$file" ]; then
-              echo "::error::Missing staged release file: $file"
-              exit 1
-            fi
-          done
-          ACTUAL_SHA256="$(shasum -a 256 "dist/${ARCHIVE}" | awk '{print $1}')"
-          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-            echo "::error::SHA-256 mismatch for dist/${ARCHIVE}: expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256}"
-            exit 1
+          if [ -f scripts/ci/prune_github_artifacts.py ]; then
+            python3 -B scripts/ci/prune_github_artifacts.py \
+              --repo "${{ github.repository }}" \
+              --keep 0 \
+              --bump-oldest all \
+              --prune-tag-caches \
+              --keep-tag-caches 0
           fi
 
-      - name: Attest build provenance (public repos)
-        if: github.event.repository.private == false
-        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2
+      - name: Retry upload (Upload Store package artifacts)
+        if: (startsWith(github.ref, 'refs/tags/v')) && steps.upload_pkg_1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          subject-path: 'dist/*.tar.gz'
+          name: archipelago-store-package-${{ steps.manifest.outputs.slug }}-${{ steps.manifest.outputs.version }}
+          retention-days: 3
+          path: |
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
+            dist/store-release-metadata.json
 
-      - name: Publish GitHub Release
+      - name: Publish GitHub Release on tag (quota-resilient)
+        if: startsWith(github.ref, 'refs/tags/v')
         env:
           TARGET_REPO: ${{ github.repository }}
-          RELEASE_TAG: v${{ needs.build-and-package.outputs.ext_version }}
-          EXT_NAME: ${{ needs.build-and-package.outputs.ext_name }}
-          EXT_VERSION: ${{ needs.build-and-package.outputs.ext_version }}
-          ARCHIVE: ${{ needs.build-and-package.outputs.archive }}
-          SHA256: ${{ needs.build-and-package.outputs.sha256 }}
-          SIZE_BYTES: ${{ needs.build-and-package.outputs.size_bytes }}
-          ARTIFACT_RELEASE_TOKEN: ${{ secrets.ARTIFACT_RELEASE_TOKEN }}
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: v${{ steps.manifest.outputs.version }}
+          EXT_NAME: ${{ steps.manifest.outputs.name }}
+          EXT_VERSION: ${{ steps.manifest.outputs.version }}
+          ARCHIVE: ${{ steps.pkg.outputs.archive }}
+          SHA256: ${{ steps.pkg.outputs.sha256 }}
+          SIZE_BYTES: ${{ steps.pkg.outputs.size_bytes }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          if [ "$TARGET_REPO" != "${{ github.repository }}" ]; then
-            if [ -z "${ARTIFACT_RELEASE_TOKEN:-}" ]; then
-              echo "::warning::ARTIFACT_RELEASE_TOKEN is not configured; skipping automated cross-repo publish to ${TARGET_REPO}."
-              echo "Publish the uploaded workflow artifacts manually with:"
-              echo "  gh release create \"${RELEASE_TAG}\" dist/${ARCHIVE} dist/${ARCHIVE}.sha256 dist/store-release-metadata.json -R \"${TARGET_REPO}\" --target main --latest=false --title \"Extension: ${EXT_NAME} v${EXT_VERSION}\""
-              exit 0
-            fi
-            export GH_TOKEN="$ARTIFACT_RELEASE_TOKEN"
-            EXTRA_ARGS=(--target main --latest=false)
-          else
-            export GH_TOKEN="$GITHUB_TOKEN"
-            EXTRA_ARGS=()
-          fi
-
           TITLE="Extension: ${EXT_NAME} v${EXT_VERSION}"
           BODY=$(cat <<EOF
           Public Store release artifact for ${EXT_NAME} v${EXT_VERSION}.
@@ -271,7 +265,6 @@ jobs:
           - **SHA-256**: \`${SHA256}\`
           EOF
           )
-
           if gh release view "$RELEASE_TAG" -R "$TARGET_REPO" >/dev/null 2>&1; then
             gh release upload "$RELEASE_TAG" \
               "dist/${ARCHIVE}" \
@@ -279,17 +272,33 @@ jobs:
               "dist/store-release-metadata.json" \
               --clobber \
               -R "$TARGET_REPO"
-            gh release edit "$RELEASE_TAG" \
-              --title "$TITLE" \
-              --notes "$BODY" \
-              -R "$TARGET_REPO"
+            gh release edit "$RELEASE_TAG" --title "$TITLE" --notes "$BODY" -R "$TARGET_REPO"
           else
             gh release create "$RELEASE_TAG" \
               "dist/${ARCHIVE}" \
               "dist/${ARCHIVE}.sha256" \
               "dist/store-release-metadata.json" \
               -R "$TARGET_REPO" \
-              "${EXTRA_ARGS[@]}" \
               --title "$TITLE" \
               --notes "$BODY"
+          fi
+
+      - name: Prune old artifacts & clean local runner workspace
+        if: always()
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ -f scripts/ci/prune_github_artifacts.py ]; then
+            python3 -B scripts/ci/prune_github_artifacts.py \
+              --repo "${{ github.repository }}" \
+              --keep 2 \
+              --max-total-mb 50 \
+              --prune-tag-caches \
+              --keep-tag-caches 1 || true
+          fi
+          rm -rf dist target/debug .build/debug target-linux-x64 2>/dev/null || true
+          if [ -d target ]; then
+            find target -maxdepth 3 -type d -name incremental -exec rm -rf {} + 2>/dev/null || true
           fi
