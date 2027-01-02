@@ -4,9 +4,9 @@ version = 4
 
 [[package]]
 name = "archipelago-contracts"
-version = "0.1.0"
+version = "0.1.5"
 source = "sparse+https://raw.githubusercontent.com/anuragdeshpande/homebrew-tap/main/cargo-index/"
-checksum = "0c875d0dbfd568088122b09276c78e608397da5702167022455aef5ac99946a0"
+checksum = "f205715fcfe501ffd9f4fe79bdcdba1f74705bbb98ab87aa052a24e96d0e1e67"
 dependencies = [
  "serde",
  "serde_json",
@@ -28,9 +28,9 @@ dependencies = [
 
 [[package]]
 name = "archipelago-sdk"
-version = "0.2.8"
+version = "0.2.15"
 source = "sparse+https://raw.githubusercontent.com/anuragdeshpande/homebrew-tap/main/cargo-index/"
-checksum = "a39fbf7c16da572a4f4d3871d79f100021b24ff205212d00c80e468a7dfe2fb7"
+checksum = "0eb8def25f5df120760c21017bc22f9580fbc87dd582287e82de63fa278c7e95"
 dependencies = [
  "archipelago-contracts",
  "async-trait",
